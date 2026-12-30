@@ -3,12 +3,13 @@ export type GamePhase =
   | 'playing'
   | 'paused'
   | 'levelup'
+  | 'loadout'
   | 'victory'
   | 'gameover';
 
 export type GameMode = 'standard' | 'challenge' | 'endless';
 
-export type DifficultyId = 'casual' | 'inferno' | 'despair';
+export type DifficultyId = 'casual' | 'inferno' | 'hologram';
 
 export interface DifficultyConfig {
   id: DifficultyId;
@@ -17,8 +18,8 @@ export interface DifficultyConfig {
   desc: string;
   enemyHpMult: number;
   enemyDmgMult: number;
-  bulletMult: number;
-  eliteMult: number;
+  bossAggroMult: number;
+  redMobMult: number;
   ticketMult: number;
   accent: string;
 }
@@ -28,58 +29,91 @@ export const DIFFICULTY_DEFS: Record<DifficultyId, DifficultyConfig> = {
     id: 'casual',
     name: '休闲野餐',
     badge: '轻松尝鲜',
-    desc: '敌方伤害与弹幕放缓，适合熟悉画圈、弹弓与弹反节奏',
+    desc: '敌方伤害与攻击频率放缓，轻松体验菲比/弗洛洛共鸣回路与弹反',
     enemyHpMult: 0.78,
     enemyDmgMult: 0.72,
-    bulletMult: 0.85,
-    eliteMult: 0.75,
-    ticketMult: 0.85,
+    bossAggroMult: 0.85,
+    redMobMult: 0.75,
+    ticketMult: 0.9,
     accent: '#22c55e',
   },
   inferno: {
     id: 'inferno',
     name: '炼狱烧烤',
-    badge: '默认推荐',
-    desc: '标准硬核强度：战术编队压迫、高伤火焰封路，必须主动破盾弹反',
-    enemyHpMult: 1.08,
-    enemyDmgMult: 1.25,
-    bulletMult: 1.2,
-    eliteMult: 1.15,
+    badge: '推荐挑战',
+    desc: '标准《鸣潮》高难手感：双圈逆势回击、极限闪避与声骸破韧',
+    enemyHpMult: 1.05,
+    enemyDmgMult: 1.18,
+    bossAggroMult: 1.05,
+    redMobMult: 1.0,
     ticketMult: 1.25,
     accent: '#f97316',
   },
-  despair: {
-    id: 'despair',
-    name: '终末绝望',
-    badge: '金色徽章',
-    desc: '弹幕 ×1.6、伤害 ×1.8、精英翻倍！通关授予专属金色绝望徽章',
+  hologram: {
+    id: 'hologram',
+    name: '终末全息',
+    badge: '全息战略6',
+    desc: 'Boss 攻击欲望翻倍、红名 120 级强化！通关授予专属金色徽章',
     enemyHpMult: 1.38,
-    enemyDmgMult: 1.8,
-    bulletMult: 1.6,
-    eliteMult: 2.0,
+    enemyDmgMult: 1.65,
+    bossAggroMult: 1.65,
+    redMobMult: 1.4,
     ticketMult: 2.0,
     accent: '#eab308',
   },
 };
 
-export type StyleRank = 'D' | 'C' | 'B' | 'A' | 'S' | 'SSS';
+export type ElementType = 'spectro' | 'havoc';
 
-export type StyleActionKind =
-  | 'lasso'
-  | 'slingshot'
-  | 'parry'
-  | 'dodge'
-  | 'execute'
-  | 'tether'
-  | 'barrel'
-  | 'weapon';
+export type EchoId =
+  | 'gulpuff'
+  | 'chest_mimic'
+  | 'prism'
+  | 'hoartoise'
+  | 'cuddle_wuddle'
+  | 'diurnus_knight'
+  | 'sentry_construct'
+  | 'dragon_of_dirge'
+  | 'nightmare_hecate';
+
+export type EchoCost = 1 | 3 | 4;
+
+export type EchoRarity = 'blue' | 'purple' | 'gold';
+
+export type SonataId = 'eternal_radiance' | 'midnight_veil' | 'moonlit_clouds';
+
+export type EchoStatKind = 'critRate' | 'critDmg' | 'spectroDmg' | 'havocDmg' | 'energyRegen';
+
+export interface EchoInstance {
+  uid: string;
+  id: EchoId;
+  cost: EchoCost;
+  rarity: EchoRarity;
+  shiny: boolean;
+  mainStat: EchoStatKind;
+  mainVal: number; // percent integer (e.g. 22 = +22%)
+  sonata: SonataId;
+}
+
+export interface SonataBonusSummary {
+  id: SonataId;
+  name: string;
+  count: number;
+  twoPc: boolean;
+  fivePc: boolean;
+  color: string;
+}
+
+export type PhoebeStance = 'none' | 'absolution' | 'confession';
+
+export type PhrolovaNoteType = 'string' | 'vocal';
 
 export type BiomeStage = 1 | 2 | 3;
 
 export const BIOME_DEFS: Record<BiomeStage, { name: string; subtitle: string; accent: string }> = {
-  1: { name: '阳光野餐草坪', subtitle: '第一幕 · 0:00-2:00', accent: '#6da353' },
-  2: { name: '失控黄昏烧烤街', subtitle: '第二幕 · 2:00-4:00', accent: '#ea580c' },
-  3: { name: '深夜彼岸花终末歌剧院', subtitle: '第三幕 · 4:00-6:00', accent: '#be123c' },
+  1: { name: '拉古那阳光草坪', subtitle: '第一幕 · 0:00-2:00', accent: '#6da353' },
+  2: { name: '焚炎悲恸荒原', subtitle: '第二幕 · 2:00-4:00', accent: '#ea580c' },
+  3: { name: '彼岸终末歌剧院', subtitle: '第三幕 · 4:00-6:00', accent: '#be123c' },
 };
 
 export type EmoteIndex = 0 | 1 | 2 | 3 | 4 | 5;
@@ -88,68 +122,40 @@ export type CharacterId = 'phoebe' | 'phrolova';
 
 export type FacingView = 'front' | 'side' | 'back';
 
-export type WeaponId =
-  | 'roast_skewer'
-  | 'picnic_basket'
-  | 'starlight_hat'
-  | 'spider_lily'
-  | 'deadeye_note'
-  | 'ticket_blade';
+export type StyleRank = 'D' | 'C' | 'B' | 'A' | 'S' | 'SSS';
 
-export type EvolutionId =
-  | 'hell_bbq_symphony'
-  | 'duet_resonator'
-  | 'vip_picnic_seat';
+export type StyleActionKind =
+  | 'parry'
+  | 'dodge'
+  | 'heavy'
+  | 'liberation'
+  | 'echo'
+  | 'concerto'
+  | 'hecate'
+  | 'stagger';
 
-export type RelicId =
-  | 'vintage_ticket'
-  | 'giant_sunhat'
-  | 'spicy_cumin'
-  | 'phrolova_painkiller'
-  | 'taut_string'
-  | 'half_skewer'
-  | 'sheet_music_stand'
-  | 'picnic_thermos'
-  | 'baton_rosin'
-  | 'stray_sparkle'
-  | 'earplugs'
-  | 'bbq_apron'
-  | 'magnet_fork'
-  | 'metronome_weight'
-  | 'red_ribbon'
-  | 'encore_bell';
-
-export type EnemyKind =
-  | 'queue_shield'
-  | 'offkey_sniper'
-  | 'charcoal_thrower'
-  | 'metronome_assassin'
-  | 'tuba_buffer'
-  | 'choir_ghost';
-
-export type EliteAffix = 'clone' | 'barrage' | 'berserk';
-
-export const AFFIX_META: Record<EliteAffix, { label: string; color: string }> = {
-  clone: { label: '分身', color: '#8b5cf6' },
-  barrage: { label: '弹幕爆裂', color: '#e11d48' },
-  berserk: { label: '嗜血狂奔', color: '#ea580c' },
-};
-
-export type BossKind = 'tuba_giant' | 'charcoal_knight' | 'finale_maestro';
-
-export type BeatJudgment = 'perfect' | 'good' | 'miss' | 'parry' | 'execute';
-
-export interface Vec2 {
-  x: number;
-  y: number;
-}
+export type UpgradeMetaphorId =
+  | 'twin_mirror'
+  | 'confession_surge'
+  | 'absolution_nova'
+  | 'scarlet_parry'
+  | 'aftersound_echo'
+  | 'hecate_encore'
+  | 'shiny_luck'
+  | 'long_witchtime'
+  | 'echo_overdrive'
+  | 'concerto_rush'
+  | 'counter_quake'
+  | 'frazzle_spread'
+  | 'moonlit_blessing'
+  | 'mimic_fortune'
+  | 'red_hunter'
+  | 'golden_ring';
 
 export interface UpgradeChoice {
-  id: string;
-  kind: 'weapon' | 'relic' | 'snack';
-  itemId: WeaponId | RelicId | 'heal_skewer';
+  id: UpgradeMetaphorId;
   name: string;
-  owner: 'phoebe' | 'phrolova' | 'duo' | 'common';
+  owner: 'phoebe' | 'phrolova' | 'echo' | 'common';
   level: number;
   maxLevel: number;
   icon: string;
@@ -157,8 +163,6 @@ export interface UpgradeChoice {
   description: string;
   tradeoff?: string;
   flavor: string;
-  evolutionHint?: string;
-  locked?: boolean;
 }
 
 export interface BanterEntry {
@@ -171,11 +175,9 @@ export interface BanterEntry {
 }
 
 export interface BossBanner {
-  bossKind: BossKind;
+  bossId: 'sentry_construct' | 'dragon_of_dirge' | 'nightmare_hecate';
   name: string;
   subtitle: string;
-  phoebeLine: string;
-  phrolovaLine: string;
   ttl: number;
   maxTtl: number;
 }
@@ -188,10 +190,19 @@ export interface BiomeBanner {
   maxTtl: number;
 }
 
-export interface EvolutionToast {
-  id: EvolutionId;
+export interface EchoToast {
+  echo: EchoInstance;
   name: string;
-  subtitle: string;
+  statLabel: string;
+  sonataName: string;
+  ttl: number;
+  maxTtl: number;
+}
+
+export interface ConcertoSplash {
+  enteringChar: CharacterId;
+  title: string;
+  line: string;
   ttl: number;
   maxTtl: number;
 }
@@ -220,25 +231,23 @@ export interface MetaSave {
   totalRuns: number;
   totalKills: number;
   bestSurvivalSec: number;
-  bestPerfectRate: number;
   bestStyleRank: StyleRank;
-  despairClears: number;
+  hologramClears: number;
+  redMobKills: number;
   upgrades: MetaUpgrades;
-  unlockedWeapons: string[];
-  unlockedEvolutions: string[];
-  unlockedRelics: string[];
+  discoveredEchoes: EchoId[];
+  discoveredShinyEchoes: EchoId[];
   defeatedBosses: string[];
-  unlockedEmotes: string[];
   highScores: Array<{
     seed: string;
     title: string;
     survivalSec: number;
     kills: number;
-    perfectRate: number;
     date: string;
     victory: boolean;
-    difficulty?: DifficultyId;
-    styleRank?: StyleRank;
+    difficulty: DifficultyId;
+    styleRank: StyleRank;
+    redKills: number;
   }>;
 }
 
@@ -252,50 +261,35 @@ export interface RunSummary {
   level: number;
   kills: number;
   ticketsEarned: number;
-  perfectCount: number;
-  goodCount: number;
-  missCount: number;
-  maxCombo: number;
-  perfectRate: number;
-  bestStyleRank: StyleRank;
-  lassoCount: number;
-  slingshotHits: number;
   parryCount: number;
-  executeCount: number;
+  staggerCount: number;
   perfectDodges: number;
-  captureClears: number;
+  concertoSwitches: number;
+  echoCasts: number;
+  echoesAbsorbed: number;
+  shinyAbsorbed: number;
+  redMobsKilled: number;
+  bestStyleRank: StyleRank;
   phoebeDamage: number;
   phrolovaDamage: number;
-  tetherDamage: number;
-  weapons: Array<{ id: WeaponId; level: number }>;
-  evolutions: EvolutionId[];
-  relics: Array<{ id: RelicId; level: number }>;
-  defeatedBosses: BossKind[];
-  yankCount: number;
-  charredCount: number;
-  overdriveCount: number;
-  reviveUsed: boolean;
+  echoDamage: number;
+  mainEcho: EchoInstance | null;
+  equippedEchoes: EchoInstance[];
+  activeSonatas: SonataBonusSummary[];
+  metaphors: Array<{ id: UpgradeMetaphorId; level: number }>;
+  defeatedBosses: Array<'sentry_construct' | 'dragon_of_dirge' | 'nightmare_hecate'>;
   title: string;
   commentary: string;
   phoebeEmote: EmoteIndex;
   phrolovaEmote: EmoteIndex;
-  damageTaken: number;
-  isDailyChallenge: boolean;
-  despairEmblem: boolean;
+  hologramEmblem: boolean;
 }
 
 export interface RadarDot {
-  nx: number; // 0..1 normalized world coord
+  nx: number;
   ny: number;
-  kind: 'player' | 'boss' | 'elite' | 'enemy' | 'capture' | 'barrel' | 'spotlight';
+  kind: 'player' | 'boss' | 'elite' | 'enemy' | 'shiny' | 'red120' | 'echo_drop' | 'spotlight' | 'chest';
   r?: number;
-}
-
-export interface CaptureEventHud {
-  name: string;
-  progress: number; // 0..1
-  timeLeft: number;
-  inside: boolean;
 }
 
 export interface HudSnapshot {
@@ -307,69 +301,84 @@ export interface HudSnapshot {
   seed: string;
   timeSec: number;
   maxTimeSec: number;
+  leader: CharacterId;
   hp: number;
   maxHp: number;
-  shieldReady: boolean;
-  shieldCdRatio: number;
   xp: number;
   xpNext: number;
   level: number;
   kills: number;
   tickets: number;
-  dashCdRatio: number;
-  hyper: number;
-  conductor: number;
-  overdriveActive: boolean;
-  overdriveRemaining: number;
-  overdriveDuration: number;
-  tetherDist: number;
-  tetherState: 'relaxed' | 'taut' | 'danger' | 'overdrive' | 'slingshot';
-  slingshotCharge: number; // 0..1
+  // Phoebe circuit
+  phoebePrayer: number; // 0..100
+  phoebeFervor: number; // 0..120 (4 segments)
+  phoebeStance: PhoebeStance;
+  phoebeSkillCd: number;
+  phoebeMirrorActive: boolean;
+  phoebeLibCd: number;
+  phoebeLibMaxCd: number;
+  phoebeHeavyReady: boolean;
+  // Phrolova circuit
+  phrolovaNotes: PhrolovaNoteType[]; // max 6
+  phrolovaAftersound: number; // 余响 stacks
+  phrolovaReincarnation: boolean; // 重世 active
+  phrolovaTuned: boolean; // 定音 ready for R
+  phrolovaMaestroActive: boolean;
+  phrolovaMaestroRemaining: number;
+  phrolovaSkillCd: number;
+  phrolovaLibCd: number;
+  // Concerto & Dodging
+  concerto: number; // 0..100
+  dodgeCdRatio: number; // 0..1
+  dodgeCounterReady: boolean;
+  timeFreezeActive: boolean;
+  // Echo Loadout (12 COST)
+  echoSkillCd: number;
+  echoSkillMaxCd: number;
+  echoCostUsed: number;
+  echoCostMax: number;
+  equippedEchoes: EchoInstance[];
+  echoInventory: EchoInstance[];
+  activeSonatas: SonataBonusSummary[];
+  nearbyEchoDropName: string | null;
+  // Combat & Style
   styleRank: StyleRank;
-  styleProgress: number; // 0..1 within current rank tier
+  styleProgress: number;
   styleFresh: boolean;
   styleLabel: string;
-  inSpotlight: boolean;
-  onPicnicPad: boolean;
-  combo: number;
-  perfectCount: number;
-  goodCount: number;
-  missCount: number;
   parryCount: number;
-  lassoCount: number;
-  executeCount: number;
+  staggerCount: number;
+  perfectDodges: number;
+  redMobsKilled: number;
+  inSpotlight: boolean;
+  combo: number;
+  lastJudgment: { id: number; text: string; color: string } | null;
+  // Beat sync
   beatPhase: number;
   beatIndex: number;
-  anyBeatUnlocked: boolean;
-  lastJudgment: { kind: BeatJudgment; id: number; text: string } | null;
+  // Emotes & Toasts
   phoebeEmote: EmoteIndex;
-  phoebeEmoteTick: number;
   phrolovaEmote: EmoteIndex;
-  phrolovaEmoteTick: number;
   phoebeBanter: BanterEntry | null;
   phrolovaBanter: BanterEntry | null;
-  weapons: Array<{ id: WeaponId; level: number }>;
-  evolutions: EvolutionId[];
-  relics: Array<{ id: RelicId; level: number }>;
+  concertoSplash: ConcertoSplash | null;
+  echoToast: EchoToast | null;
   activeBoss: {
-    kind: BossKind;
+    id: 'sentry_construct' | 'dragon_of_dirge' | 'nightmare_hecate';
     name: string;
     hp: number;
     maxHp: number;
-    shield: number;
-    maxShield: number;
+    vibration: number;
+    maxVibration: number;
+    staggered: boolean;
     phase: number;
   } | null;
   bossBanner: BossBanner | null;
   biomeBanner: BiomeBanner | null;
-  captureEvent: CaptureEventHud | null;
-  evolutionToast: EvolutionToast | null;
   radarDots: RadarDot[];
-  arenaRingRatio: number; // 1 = full, <1 shrinking during final boss
-  rerollCost: number;
-  totalMetaTickets: number;
+  arenaRingRatio: number;
   upgradeChoices: UpgradeChoice[];
-  lockedChoiceIds: string[];
+  metaphors: Array<{ id: UpgradeMetaphorId; level: number }>;
   summary: RunSummary | null;
   isEndless: boolean;
 }
@@ -380,9 +389,9 @@ export const WORLD_MARGIN = 110;
 export const BPM = 124;
 export const BEAT_SEC = 60 / BPM;
 export const RUN_DURATION_SEC = 360;
-export const TETHER_TAUT_MIN = 120;
-export const TETHER_TAUT_MAX = 270;
-export const TETHER_YANK_DIST = 350;
-export const SLINGSHOT_MAX_CHARGE = 0.8;
-export const AUTO_WEAPON_DMG_FACTOR = 0.65; // v2.0: -35% passive auto-weapon dmg so active skills shine!
-export const PARRY_RADIUS = 115;
+export const MAX_ECHO_COST = 12;
+export const MAX_ECHO_SLOTS = 5;
+export const MIRROR_RING_RADIUS = 175;
+export const PARRY_WINDOW_SEC = 0.28;
+export const DODGE_WINDOW_SEC = 0.19;
+export const RED_MOB_SPAWN_TIMES = [90, 210]; // 1:30 & 3:30

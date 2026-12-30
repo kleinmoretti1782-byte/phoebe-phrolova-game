@@ -11,12 +11,12 @@ export interface StyleTier {
 }
 
 export const STYLE_TIERS: StyleTier[] = [
-  { rank: 'D', threshold: 0, label: '散步野餐', critBonus: 0, speedBonus: 0, color: '#94a3b8', decayPerSec: 8 },
-  { rank: 'C', threshold: 80, label: '初试啼声', critBonus: 0.04, speedBonus: 0.02, color: '#60a5fa', decayPerSec: 12 },
-  { rank: 'B', threshold: 175, label: '渐入佳境', critBonus: 0.08, speedBonus: 0.05, color: '#34d399', decayPerSec: 16 },
-  { rank: 'A', threshold: 280, label: '全场焦点', critBonus: 0.14, speedBonus: 0.08, color: '#f59e0b', decayPerSec: 22 },
-  { rank: 'S', threshold: 400, label: '协奏之星', critBonus: 0.22, speedBonus: 0.13, color: '#f43f5e', decayPerSec: 28 },
-  { rank: 'SSS', threshold: 520, label: '没头脑×不高兴传说!', critBonus: 0.34, speedBonus: 0.2, color: '#facc15', decayPerSec: 36 },
+  { rank: 'D', threshold: 0, label: '散步拉古那', critBonus: 0, speedBonus: 0, color: '#94a3b8', decayPerSec: 8 },
+  { rank: 'C', threshold: 80, label: '共鸣初醒', critBonus: 0.05, speedBonus: 0.03, color: '#60a5fa', decayPerSec: 12 },
+  { rank: 'B', threshold: 175, label: '流转顺畅', critBonus: 0.1, speedBonus: 0.06, color: '#34d399', decayPerSec: 16 },
+  { rank: 'A', threshold: 280, label: '舞台焦点', critBonus: 0.15, speedBonus: 0.09, color: '#f59e0b', decayPerSec: 22 },
+  { rank: 'S', threshold: 400, label: '逆势大师', critBonus: 0.22, speedBonus: 0.13, color: '#f43f5e', decayPerSec: 28 },
+  { rank: 'SSS', threshold: 520, label: '全息无伤传说!', critBonus: 0.34, speedBonus: 0.2, color: '#facc15', decayPerSec: 36 },
 ];
 
 const RANK_ORDER: StyleRank[] = ['D', 'C', 'B', 'A', 'S', 'SSS'];
@@ -25,11 +25,6 @@ export function compareStyleRank(a: StyleRank, b: StyleRank): number {
   return RANK_ORDER.indexOf(a) - RANK_ORDER.indexOf(b);
 }
 
-/**
- * DMC-inspired dynamic Style Rank evaluator.
- * Rewards alternating Lasso Closure, Slingshot Launch, Beat Parry, Execute,
- * and Perfect Dodge; penalizes spamming one source or getting hit (-2 ranks!).
- */
 export class StyleSystem {
   public score = 0;
   public rank: StyleRank = 'D';
@@ -47,40 +42,18 @@ export class StyleSystem {
     this.decayGrace = 0;
   }
 
-  addAction(kind: StyleActionKind, basePoints: number): { gained: number; fresh: boolean; rankUp: boolean } {
-    // Count how many times `kind` appeared in the last 4 actions
+  addAction(kind: StyleActionKind, basePoints: number): { gained: number; fresh: boolean } {
     const repeats = this.recentActions.filter((a) => a === kind).length;
-    let mult = 1.0;
-    let fresh = false;
-
-    if (kind === 'weapon') {
-      // Passive/auto weapons barely tick style so players actively perform combos!
-      mult = repeats >= 2 ? 0.12 : 0.32;
-    } else if (repeats === 0 && this.recentActions.length > 0) {
-      mult = 1.55;
-      fresh = true;
-    } else if (repeats === 1) {
-      mult = 0.85;
-    } else if (repeats === 2) {
-      mult = 0.45;
-    } else {
-      mult = 0.22;
-    }
-
-    const prevIdx = RANK_ORDER.indexOf(this.rank);
+    const fresh = repeats === 0 && this.recentActions.length > 0;
+    const mult = fresh ? 1.55 : repeats === 0 ? 1.0 : repeats === 1 ? 0.78 : 0.4;
     const gained = Math.round(basePoints * mult);
     this.score = Math.min(640, this.score + gained);
-    this.decayGrace = kind === 'weapon' ? Math.max(this.decayGrace, 0.35) : 1.4;
+    this.decayGrace = 1.6;
     this.lastFresh = fresh;
-
-    if (kind !== 'weapon' || this.recentActions[this.recentActions.length - 1] !== 'weapon') {
-      this.recentActions.push(kind);
-      if (this.recentActions.length > 4) this.recentActions.shift();
-    }
-
+    this.recentActions.push(kind);
+    if (this.recentActions.length > 4) this.recentActions.shift();
     this.recomputeRank();
-    const newIdx = RANK_ORDER.indexOf(this.rank);
-    return { gained, fresh, rankUp: newIdx > prevIdx };
+    return { gained, fresh };
   }
 
   penalizeHit(): { prevRank: StyleRank; newRank: StyleRank } {
@@ -99,20 +72,15 @@ export class StyleSystem {
       this.decayGrace -= dt;
       return;
     }
-    const tier = this.getTier();
-    this.score = Math.max(0, this.score - tier.decayPerSec * dt);
+    this.score = Math.max(0, this.score - this.getTier().decayPerSec * dt);
     this.recomputeRank();
   }
 
   private recomputeRank(): void {
     let cur: StyleRank = 'D';
-    for (const tier of STYLE_TIERS) {
-      if (this.score >= tier.threshold) cur = tier.rank;
-    }
+    for (const t of STYLE_TIERS) if (this.score >= t.threshold) cur = t.rank;
     this.rank = cur;
-    if (compareStyleRank(cur, this.bestRank) > 0) {
-      this.bestRank = cur;
-    }
+    if (compareStyleRank(cur, this.bestRank) > 0) this.bestRank = cur;
   }
 
   getTier(): StyleTier {

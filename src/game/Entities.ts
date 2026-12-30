@@ -1,28 +1,30 @@
-import type { BossKind, EliteAffix, EnemyKind, Vec2 } from './types';
+import type {
+  CharacterId,
+  EchoId,
+  EchoInstance,
+  ElementType,
+  PhrolovaNoteType,
+} from './types';
 
 export interface CharacterEntity {
+  id: CharacterId;
   x: number;
   y: number;
   vx: number;
   vy: number;
   radius: number;
-  dashTimer: number;
-  dashCooldown: number;
-  dashDirX: number;
-  dashDirY: number;
-  slingshotTimer: number; // active high-speed launch window!
-  slingshotPower: number;
-  slingshotHitIds: Set<number>;
+  dodgeTimer: number;
+  dodgeCooldown: number;
+  dodgeDirX: number;
+  dodgeDirY: number;
   invulnTimer: number;
   hitFlash: number;
-  speedBoostTimer: number;
-  charredDizzyTimer: number;
-  afterimages: Array<{ x: number; y: number; life: number; flipX: boolean; view: 'front' | 'side' | 'back' }>;
+  afterimages: Array<{ x: number; y: number; life: number; flipX: boolean; view: 'front' | 'side' | 'back'; tint?: string }>;
 }
 
-export interface EnemyEntity {
+export interface EchoEnemyEntity {
   id: number;
-  kind: EnemyKind;
+  echoId: EchoId;
   x: number;
   y: number;
   vx: number;
@@ -30,93 +32,103 @@ export interface EnemyEntity {
   radius: number;
   hp: number;
   maxHp: number;
+  vibration: number; // Resonance / Toughness white bar
+  maxVibration: number;
+  staggerTimer: number; // >0 = paralyzed kneeling state (+50% dmg taken!)
   speed: number;
   damage: number;
   xpValue: number;
-  elite: boolean;
-  affix?: EliteAffix;
-  affixCd: number;
-  isClone?: boolean;
-  shieldBroken: boolean;
-  shieldedByBuffer: boolean;
-  buffTimer: number;
-  executeReady: boolean;
+  isBoss: boolean;
+  isElite: boolean;
+  isShiny: boolean; // 异相闪光 (tries to flee, 30s lifespan, drops maxed shiny gold echo!)
+  isRed120: boolean; // 120级红名高危怪!
+  shinyLifeSec: number;
+  // Special echo mechanics
+  prismElement?: ElementType; // immune to its own element!
+  mimicDisguised: boolean; // chest_mimic waits as glowing golden crate until 110px!
+  tortoiseFlipped: boolean; // hoartoise loses 75% armor when frozen/parried/reincarnated!
+  // Spectro Frazzle (光噪效应, max 10 stacks)
+  frazzleStacks: number;
+  frazzleTickCd: number;
+  // Statuses
   hitFlash: number;
-  stunTimer: number;
+  freezeTimer: number;
   slowTimer: number;
   vulnTimer: number;
-  burnTick: number;
+  // AI & Parry Double-Ring Telegraph!
+  aiState: 'idle' | 'chase' | 'windup' | 'attack' | 'retreat' | 'leap';
+  aiTimer: number;
   attackCd: number;
-  facingX: number;
-  facingY: number;
-  wobblePhase: number;
-  lilyMarked: boolean;
-  lilyTimer: number;
-  // Sniper AI
-  sniperState: 'kite' | 'aiming' | 'cooldown';
-  aimTimer: number;
-  aimAngle: number;
-  // Assassin Beat-4 Warp AI
-  teleportWarnTimer: number;
-  teleportTargetX: number;
-  teleportTargetY: number;
-  tetherHitCd: number;
-}
-
-export interface BossEntity {
-  id: number;
-  kind: BossKind;
-  name: string;
-  x: number;
-  y: number;
-  vx: number;
-  vy: number;
-  radius: number;
-  hp: number;
-  maxHp: number;
-  shield: number;
-  maxShield: number;
-  phase: number;
-  hitFlash: number;
-  slowTimer: number;
-  vulnTimer: number;
-  lilyMarked: boolean;
-  state: 'chase' | 'windup' | 'charge' | 'cast' | 'stagger';
-  stateTimer: number;
-  actionCd: number;
+  comboStep: number; // e.g. cuddle_wuddle 4-hit / hecate 4-hit whip chain!
+  parryWindowTimer: number; // >0 = Yellow-White Double Ring actively closing!
+  parryWindowMax: number;
+  parryableNow: boolean;
   chargeDirX: number;
   chargeDirY: number;
   laserAngle: number;
-  laserSpeed: number;
   laserActive: boolean;
-  tetherHitCd: number;
+  phase: number; // Boss phase 1 or 2
   wobblePhase: number;
 }
 
-export type ProjectileOwner = 'phoebe' | 'phrolova' | 'enemy' | 'boss';
+export interface MirrorRingEntity {
+  id: number;
+  x: number;
+  y: number;
+  radius: number;
+  life: number;
+  maxLife: number;
+  freezeDone: boolean;
+  pulseCd: number;
+}
+
+export interface HecatePhantomEntity {
+  x: number;
+  y: number;
+  life: number;
+  maxLife: number;
+  notes: PhrolovaNoteType[];
+  noteIndex: number;
+  actCd: number;
+  slashAnim: number;
+  slashAngle: number;
+}
+
+export interface FloatingEchoDrop {
+  id: number;
+  echo: EchoInstance;
+  x: number;
+  y: number;
+  bobPhase: number;
+  life: number;
+}
+
+export type ProjectileOwner = 'phoebe' | 'phrolova' | 'echo' | 'enemy';
 export type ProjectileKind =
-  | 'baton_ray'
-  | 'starlight'
-  | 'skewer_throw'
-  | 'deadeye_note'
-  | 'ticket_blade'
-  | 'flame_breath'
-  | 'sonic_orb'
-  | 'boss_ring_orb'
-  | 'fire_bolt'
-  | 'parried_bolt'
-  | 'coal_lob';
+  | 'spectro_bolt'
+  | 'shamir_star'
+  | 'starflare_heavy'
+  | 'havoc_slash'
+  | 'murmur_wave'
+  | 'echo_bubble'
+  | 'echo_sword'
+  | 'enemy_bubble'
+  | 'enemy_orb'
+  | 'enemy_spike'
+  | 'parried_bolt';
 
 export interface ProjectileEntity {
   id: number;
   owner: ProjectileOwner;
   kind: ProjectileKind;
+  element: ElementType | 'none';
   x: number;
   y: number;
   vx: number;
   vy: number;
   radius: number;
   damage: number;
+  vibDamage: number; // toughness/white bar dmg
   critChance: number;
   pierce: number;
   bouncesLeft: number;
@@ -128,51 +140,34 @@ export interface ProjectileEntity {
   hitIds: Set<number>;
   homing?: boolean;
   slowSec?: number;
-  vulnSec?: number;
-  parryable?: boolean;
-  parried?: boolean;
-  targetX?: number;
-  targetY?: number;
+  frazzleAdd?: number;
+  ringRefracted?: boolean;
   dodgeRewarded?: boolean;
-}
-
-export interface OrbitSkewer {
-  angle: number;
-  radius: number;
-  hitCooldowns: Map<number, number>;
-  burnDropTimer: number;
+  parryable?: boolean;
 }
 
 export type GroundZoneKind =
-  | 'burn'
+  | 'ice_slow'
+  | 'lamentation_domain' // Dragon of Dirge 6s fire ring
   | 'enemy_fire'
-  | 'grill'
-  | 'picnic_basket_warn'
-  | 'boss_telegraph_circle'
-  | 'boss_fire_line'
-  | 'boss_safe_zone'
-  | 'vip_field'
-  | 'lily_blast_echo'
-  | 'lasso_burn';
+  | 'hecate_petal_bomb'
+  | 'boss_red_circle'
+  | 'frost_sweep';
 
 export interface GroundZone {
   id: number;
   kind: GroundZoneKind;
   x: number;
   y: number;
-  x2?: number;
-  y2?: number;
   radius: number;
   life: number;
   maxLife: number;
   damage: number;
   tickCd: number;
-  owner: 'phoebe' | 'phrolova' | 'duo' | 'enemy';
-  triggered?: boolean;
-  safeRadius?: number;
+  owner: 'friendly' | 'enemy';
 }
 
-export type PickupKind = 'xp' | 'skewer' | 'chili' | 'charred' | 'ticket' | 'relic_orb';
+export type PickupKind = 'xp' | 'skewer' | 'ticket';
 
 export interface PickupEntity {
   id: number;
@@ -182,7 +177,6 @@ export interface PickupEntity {
   vx: number;
   vy: number;
   value: number;
-  radius: number;
   bobPhase: number;
   magnetized: boolean;
   life: number;
@@ -199,22 +193,6 @@ export interface ShockwaveRing {
   lineWidth: number;
 }
 
-export interface OverheadEmoteBubble {
-  character: 'phoebe' | 'phrolova';
-  emote: 0 | 1 | 2 | 3 | 4 | 5;
-  life: number;
-  maxLife: number;
-}
-
-export interface PicnicProp {
-  x: number;
-  y: number;
-  kind: 'blanket' | 'flowers' | 'tree' | 'bush' | 'sign' | 'lily_patch' | 'lantern';
-  scale: number;
-  rot: number;
-  colorVariant: number;
-}
-
 export interface LaserBeam {
   x1: number;
   y1: number;
@@ -224,26 +202,24 @@ export interface LaserBeam {
   width: number;
   life: number;
   maxLife: number;
-  owner?: 'friendly' | 'enemy';
+  owner: 'friendly' | 'enemy';
 }
 
-// --- v2.0 Interactive Arena Entities ---
-
-export type ObstacleKind = 'fence' | 'boulder' | 'crate' | 'barrel';
+export interface OverheadEmoteBubble {
+  character: CharacterId;
+  emote: 0 | 1 | 2 | 3 | 4 | 5;
+  life: number;
+  maxLife: number;
+}
 
 export interface ArenaObstacle {
   id: number;
-  kind: ObstacleKind;
+  kind: 'pillar' | 'crystal_barrel';
   x: number;
   y: number;
-  w: number;
-  h: number;
-  radius: number; // for circular boulder/barrel/crate checks
-  hp: number;
-  maxHp: number;
+  radius: number;
   minStage: 1 | 2 | 3;
-  fuseTimer: number; // >0 means red charcoal barrel about to explode!
-  hitFlash: number;
+  fuseTimer: number;
   broken: boolean;
 }
 
@@ -253,10 +229,9 @@ export interface PicnicPad {
   w: number;
   h: number;
   rot: number;
-  variant: number;
 }
 
-export interface GrillVent {
+export interface FissureVent {
   id: number;
   x: number;
   y: number;
@@ -273,33 +248,4 @@ export interface Spotlight {
   radius: number;
   vx: number;
   vy: number;
-  phase: number;
-}
-
-export interface CaptureEventEntity {
-  id: number;
-  name: string;
-  x: number;
-  y: number;
-  radius: number;
-  progressSec: number; // needs 5.0s inside!
-  requiredSec: number;
-  lifeSec: number; // expires if ignored for 28s
-  maxLifeSec: number;
-  completed: boolean;
-  inside: boolean;
-  spawnTickCd: number;
-}
-
-export interface LassoTrailPoint extends Vec2 {
-  t: number; // timestamp
-}
-
-export interface LassoFlash {
-  polygon: Vec2[];
-  cx: number;
-  cy: number;
-  life: number;
-  maxLife: number;
-  caughtCount: number;
 }

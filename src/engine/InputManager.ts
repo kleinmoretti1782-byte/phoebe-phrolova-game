@@ -1,4 +1,4 @@
-import { SLINGSHOT_MAX_CHARGE, type EmoteIndex } from '../game/types';
+import type { EmoteIndex } from '../game/types';
 
 export interface InputSnapshot {
   moveX: number;
@@ -6,70 +6,94 @@ export interface InputSnapshot {
   mouseScreenX: number;
   mouseScreenY: number;
   mouseDownLeft: boolean;
-  mouseDownRight: boolean;
-  slingshotChargeRatio: number; // 0..1 while holding RMB
-  slingshotReleased: boolean;
-  slingshotReleaseRatio: number; // 0..1 power upon release
-  dashPressed: boolean;
-  beatPressed: boolean;
-  overdrivePressed: boolean;
-  pausePressed: boolean;
-  emotePressed: EmoteIndex | null;
+  leftClicked: boolean;
+  leftHoldSec: number;
+  leftReleasedHeavy: boolean;
+  skillPressed: boolean; // tap E
+  skillHeld: boolean; // holding E
+  skillHoldTriggered: boolean; // held E >= 0.42s -> Phoebe Confession switch!
+  liberationPressed: boolean; // R
+  echoPressed: boolean; // Q
+  absorbPressed: boolean; // F
+  loadoutTogglePressed: boolean; // C
+  switchLeaderTo: 'toggle' | 'phoebe' | 'phrolova' | null; // Tab / 1 / 2
+  dodgePressed: boolean; // Shift or Right Click
+  parryPressed: boolean; // Space
+  pausePressed: boolean; // Esc / P
+  emotePressed: EmoteIndex | null; // F1..F6
+  emoteWheelToggle: boolean; // V
 }
 
 /**
- * Keyboard & mouse input manager (v2.0):
- * - WASD / Arrows: Phoebe movement (creates Lasso trajectory!)
- * - Shift: Hat Slide Dash
- * - Left Click Hold: Phrolova aimed baton ray
- * - Right Click Hold & Release: Slingshot Charge & Launch (max 0.8s)
- * - Space: Beat Parry / Execute Downbeat
- * - Q / E: Duet Overdrive
- * - 1..6: Overhead Emote Bubbles
+ * PC-first Wuthering Waves control scheme:
+ * - WASD / Arrows: Move active leader
+ * - 1 / 2 / Tab: Concerto / Intro-Outro Character Switch
+ * - Left Click: Normal 3-hit combo (Hold >= 0.36s = Heavy Starflare / Absolution / Scarlet Finale!)
+ * - E: Resonance Skill (Tap = Mirror Ring / Reincarnation; Hold >= 0.42s = Phoebe Confession!)
+ * - R: Resonance Liberation (Enlightenment Oath / Maestro Hecate!)
+ * - Q: Active Main Echo Skill (12 COST slot 1)
+ * - F: Absorb nearby glowing Echo drop
+ * - C: Toggle 12 COST Echo Loadout Modal
+ * - Shift / Right Click: Dodge (triggers Perfect Dodge Slow-Mo Time Freeze!)
+ * - Space: Reverse Counter (Parry Yellow-White Double Rings!)
+ * - F1~F6 / V: Emote bubbles / radial strip (conflict-free from 1/2 swap!)
  */
 export class InputManager {
   private keys = new Set<string>();
   private mouseScreenX = 0;
   private mouseScreenY = 0;
   private mouseDownLeft = false;
-  private mouseDownRight = false;
-  private rightHoldSec = 0;
-  private pendingSlingshotRelease = false;
-  private releasePowerRatio = 0;
-  private pendingDash = false;
-  private pendingBeat = false;
-  private pendingOverdrive = false;
+  private leftHoldSec = 0;
+  private pendingLeftClick = false;
+  private pendingLeftHeavyRelease = false;
+  private skillDown = false;
+  private skillHoldSec = 0;
+  private skillHoldFired = false;
+  private pendingSkillTap = false;
+  private pendingSkillHoldTrigger = false;
+  private pendingLib = false;
+  private pendingEcho = false;
+  private pendingAbsorb = false;
+  private pendingLoadout = false;
+  private pendingSwitch: 'toggle' | 'phoebe' | 'phrolova' | null = null;
+  private pendingDodge = false;
+  private pendingParry = false;
   private pendingPause = false;
   private pendingEmote: EmoteIndex | null = null;
+  private pendingEmoteWheel = false;
   private element: HTMLElement | null = null;
   private touchMove = { x: 0, y: 0 };
 
   private readonly onKeyDown = (e: KeyboardEvent): void => {
     const code = e.code;
     if (
-      code === 'Space' ||
-      code === 'ArrowUp' ||
-      code === 'ArrowDown' ||
-      code === 'ArrowLeft' ||
-      code === 'ArrowRight'
+      code === 'Space' || code === 'Tab' ||
+      code === 'ArrowUp' || code === 'ArrowDown' ||
+      code === 'ArrowLeft' || code === 'ArrowRight' ||
+      /^F[1-6]$/.test(code)
     ) {
       e.preventDefault();
     }
 
     if (!e.repeat) {
-      if (code === 'ShiftLeft' || code === 'ShiftRight') {
-        this.pendingDash = true;
-      } else if (code === 'Space') {
-        this.pendingBeat = true;
-      } else if (code === 'KeyE' || code === 'KeyQ') {
-        this.pendingOverdrive = true;
-      } else if (code === 'Escape' || code === 'KeyP') {
-        this.pendingPause = true;
-      } else if (code.startsWith('Digit')) {
-        const num = Number(code.replace('Digit', ''));
-        if (num >= 1 && num <= 6) {
-          this.pendingEmote = (num - 1) as EmoteIndex;
-        }
+      if (code === 'ShiftLeft' || code === 'ShiftRight') this.pendingDodge = true;
+      else if (code === 'Space') this.pendingParry = true;
+      else if (code === 'KeyE') {
+        this.skillDown = true;
+        this.skillHoldSec = 0;
+        this.skillHoldFired = false;
+      } else if (code === 'KeyR') this.pendingLib = true;
+      else if (code === 'KeyQ') this.pendingEcho = true;
+      else if (code === 'KeyF') this.pendingAbsorb = true;
+      else if (code === 'KeyC') this.pendingLoadout = true;
+      else if (code === 'Tab') this.pendingSwitch = 'toggle';
+      else if (code === 'Digit1') this.pendingSwitch = 'phoebe';
+      else if (code === 'Digit2') this.pendingSwitch = 'phrolova';
+      else if (code === 'Escape' || code === 'KeyP') this.pendingPause = true;
+      else if (code === 'KeyV') this.pendingEmoteWheel = true;
+      else if (/^F[1-6]$/.test(code)) {
+        const idx = Number(code.slice(1)) - 1;
+        this.pendingEmote = idx as EmoteIndex;
       }
     }
 
@@ -77,15 +101,24 @@ export class InputManager {
   };
 
   private readonly onKeyUp = (e: KeyboardEvent): void => {
-    this.keys.delete(e.code);
+    const code = e.code;
+    this.keys.delete(code);
+    if (code === 'KeyE') {
+      if (this.skillDown && !this.skillHoldFired) {
+        this.pendingSkillTap = true;
+      }
+      this.skillDown = false;
+      this.skillHoldSec = 0;
+      this.skillHoldFired = false;
+    }
   };
 
   private readonly onBlur = (): void => {
     this.keys.clear();
     this.mouseDownLeft = false;
-    this.mouseDownRight = false;
-    this.rightHoldSec = 0;
-    this.pendingSlingshotRelease = false;
+    this.leftHoldSec = 0;
+    this.skillDown = false;
+    this.skillHoldSec = 0;
   };
 
   private readonly onMouseMove = (e: MouseEvent): void => {
@@ -102,22 +135,20 @@ export class InputManager {
     this.mouseScreenY = e.clientY - rect.top;
     if (e.button === 0) {
       this.mouseDownLeft = true;
+      this.pendingLeftClick = true;
+      this.leftHoldSec = 0;
     } else if (e.button === 2) {
-      this.mouseDownRight = true;
-      this.rightHoldSec = 0;
+      this.pendingDodge = true;
     }
   };
 
   private readonly onMouseUp = (e: MouseEvent): void => {
     if (e.button === 0) {
-      this.mouseDownLeft = false;
-    } else if (e.button === 2) {
-      if (this.mouseDownRight) {
-        this.pendingSlingshotRelease = true;
-        this.releasePowerRatio = Math.max(0.28, Math.min(1, this.rightHoldSec / SLINGSHOT_MAX_CHARGE));
+      if (this.mouseDownLeft && this.leftHoldSec >= 0.34) {
+        this.pendingLeftHeavyRelease = true;
       }
-      this.mouseDownRight = false;
-      this.rightHoldSec = 0;
+      this.mouseDownLeft = false;
+      this.leftHoldSec = 0;
     }
   };
 
@@ -157,31 +188,35 @@ export class InputManager {
     this.touchMove.y = y;
   }
 
-  triggerDash(): void {
-    this.pendingDash = true;
-  }
-
-  triggerBeat(): void {
-    this.pendingBeat = true;
-  }
-
-  triggerOverdrive(): void {
-    this.pendingOverdrive = true;
-  }
-
-  triggerEmote(idx: EmoteIndex): void {
-    this.pendingEmote = idx;
-  }
+  triggerSkill(): void { this.pendingSkillTap = true; }
+  triggerSkillHold(): void { this.pendingSkillHoldTrigger = true; }
+  triggerLiberation(): void { this.pendingLib = true; }
+  triggerEcho(): void { this.pendingEcho = true; }
+  triggerAbsorb(): void { this.pendingAbsorb = true; }
+  triggerLoadout(): void { this.pendingLoadout = true; }
+  triggerSwitch(to: 'toggle' | 'phoebe' | 'phrolova'): void { this.pendingSwitch = to; }
+  triggerDodge(): void { this.pendingDodge = true; }
+  triggerParry(): void { this.pendingParry = true; }
+  triggerEmote(idx: EmoteIndex): void { this.pendingEmote = idx; }
 
   clearPending(): void {
-    this.pendingDash = false;
-    this.pendingBeat = false;
-    this.pendingOverdrive = false;
+    this.pendingLeftClick = false;
+    this.pendingLeftHeavyRelease = false;
+    this.pendingSkillTap = false;
+    this.pendingSkillHoldTrigger = false;
+    this.pendingLib = false;
+    this.pendingEcho = false;
+    this.pendingAbsorb = false;
+    this.pendingLoadout = false;
+    this.pendingSwitch = null;
+    this.pendingDodge = false;
+    this.pendingParry = false;
     this.pendingPause = false;
     this.pendingEmote = null;
-    this.pendingSlingshotRelease = false;
-    this.mouseDownRight = false;
-    this.rightHoldSec = 0;
+    this.pendingEmoteWheel = false;
+    this.skillDown = false;
+    this.skillHoldSec = 0;
+    this.skillHoldFired = false;
   }
 
   getMouseScreenPos(): { x: number; y: number } {
@@ -189,8 +224,13 @@ export class InputManager {
   }
 
   consume(dt = 1 / 60): InputSnapshot {
-    if (this.mouseDownRight) {
-      this.rightHoldSec = Math.min(SLINGSHOT_MAX_CHARGE, this.rightHoldSec + dt);
+    if (this.mouseDownLeft) this.leftHoldSec += dt;
+    if (this.skillDown && !this.skillHoldFired) {
+      this.skillHoldSec += dt;
+      if (this.skillHoldSec >= 0.42) {
+        this.skillHoldFired = true;
+        this.pendingSkillHoldTrigger = true;
+      }
     }
 
     let mx = 0;
@@ -217,26 +257,38 @@ export class InputManager {
       mouseScreenX: this.mouseScreenX,
       mouseScreenY: this.mouseScreenY,
       mouseDownLeft: this.mouseDownLeft,
-      mouseDownRight: this.mouseDownRight,
-      slingshotChargeRatio: this.mouseDownRight
-        ? Math.min(1, this.rightHoldSec / SLINGSHOT_MAX_CHARGE)
-        : 0,
-      slingshotReleased: this.pendingSlingshotRelease,
-      slingshotReleaseRatio: this.releasePowerRatio,
-      dashPressed: this.pendingDash,
-      beatPressed: this.pendingBeat,
-      overdrivePressed: this.pendingOverdrive,
+      leftClicked: this.pendingLeftClick,
+      leftHoldSec: this.leftHoldSec,
+      leftReleasedHeavy: this.pendingLeftHeavyRelease,
+      skillPressed: this.pendingSkillTap,
+      skillHeld: this.skillDown,
+      skillHoldTriggered: this.pendingSkillHoldTrigger,
+      liberationPressed: this.pendingLib,
+      echoPressed: this.pendingEcho,
+      absorbPressed: this.pendingAbsorb,
+      loadoutTogglePressed: this.pendingLoadout,
+      switchLeaderTo: this.pendingSwitch,
+      dodgePressed: this.pendingDodge,
+      parryPressed: this.pendingParry,
       pausePressed: this.pendingPause,
       emotePressed: this.pendingEmote,
+      emoteWheelToggle: this.pendingEmoteWheel,
     };
 
-    this.pendingDash = false;
-    this.pendingBeat = false;
-    this.pendingOverdrive = false;
+    this.pendingLeftClick = false;
+    this.pendingLeftHeavyRelease = false;
+    this.pendingSkillTap = false;
+    this.pendingSkillHoldTrigger = false;
+    this.pendingLib = false;
+    this.pendingEcho = false;
+    this.pendingAbsorb = false;
+    this.pendingLoadout = false;
+    this.pendingSwitch = null;
+    this.pendingDodge = false;
+    this.pendingParry = false;
     this.pendingPause = false;
     this.pendingEmote = null;
-    this.pendingSlingshotRelease = false;
-    this.releasePowerRatio = 0;
+    this.pendingEmoteWheel = false;
 
     return snap;
   }

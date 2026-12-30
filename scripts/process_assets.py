@@ -35,8 +35,25 @@ if not RAW_DIR.exists():
 
 SPRITES_OUT = ROOT / "public" / "assets" / "sprites"
 EMOTES_OUT = ROOT / "public" / "assets" / "emotes"
+ECHOES_OUT = ROOT / "public" / "assets" / "echoes"
 COVER_OUT = ROOT / "public" / "assets" / "cover.jpg"
 PREVIEW_OUT = ROOT / "scripts" / "_preview_check.png"
+ECHOES_PREVIEW_OUT = ROOT / "scripts" / "_preview_echoes.png"
+
+MOB_ECHO_NAMES = [
+    "gulpuff",
+    "chest_mimic",
+    "prism",
+    "hoartoise",
+    "cuddle_wuddle",
+    "diurnus_knight",
+]
+
+BOSS_ECHO_NAMES = [
+    "sentry_construct",
+    "dragon_of_dirge",
+    "nightmare_hecate",
+]
 
 
 def find_raw(stem: str) -> Path:
@@ -406,7 +423,22 @@ def clear_small_pocket(rgba: Image.Image, seed_xy: tuple[int, int], tol: float =
     chroma = rgb.max(axis=2) - rgb.min(axis=2)
     cand = (alpha > 0.1) & (max_diff <= tol) & (chroma <= 22.0) & (rgb.mean(axis=2) >= 220.0)
     if not cand[sy, sx]:
-        return 0
+        # Search small radius in case centroid landed on a thin thread dividing the pocket
+        found = False
+        for r in range(1, 28):
+            for dy in (-r, 0, r):
+                for dx in (-r, 0, r):
+                    nx, ny = sx + dx, sy + dy
+                    if 0 <= nx < w and 0 <= ny < h and cand[ny, nx]:
+                        sx, sy = nx, ny
+                        found = True
+                        break
+                if found:
+                    break
+            if found:
+                break
+        if not found:
+            return 0
 
     mask = np.zeros((h, w), dtype=bool)
     mask[sy, sx] = True
@@ -643,37 +675,160 @@ def process_cover() -> None:
     print(f"  [saved] {COVER_OUT.name}: {img.size}")
 
 
+def process_echo_sheet(
+    stem: str,
+    names: list[str],
+    cols: int,
+    rows: int,
+    target_size: int,
+    extra_pocket_seeds: dict[str, list[tuple[int, int]]] | None = None,
+) -> list[tuple[str, Image.Image]]:
+    raw_path = find_raw(stem)
+    raw = Image.open(raw_path).convert("RGB")
+    # Use a slightly tighter tolerance (26) + chroma (18) to preserve ice-white armor & crystal highlights!
+    cut = remove_bg_with_feather(raw, tol=26.0, max_chroma=18.0, soft_band_tol=66.0, seed_bottom=True)
+    if rows == 1:
+        x_ranges = find_vertical_valleys(cut, cols)
+        boxes = [(x0, 0, x1, cut.height) for (x0, x1) in x_ranges]
+    else:
+        boxes = find_grid_splits(cut, cols=cols, rows=rows)
+
+    outputs: list[tuple[str, Image.Image]] = []
+    for name, box in zip(names, boxes):
+        cell = cut.crop(box)
+        bx0, by0, bx1, by1 = tight_bbox(cell, alpha_thresh=12)
+        pad = 8
+        bx0 = max(0, bx0 - pad)
+        by0 = max(0, by0 - pad)
+        bx1 = min(cell.width, bx1 + pad)
+        by1 = min(cell.height, by1 + pad)
+        tight = cell.crop((bx0, by0, bx1, by1))
+
+        if extra_pocket_seeds and name in extra_pocket_seeds:
+            for sx, sy in extra_pocket_seeds[name]:
+                cleared = clear_small_pocket(tight, (sx, sy), tol=30.0)
+                print(f"  [echo pocket] {name} seed=({sx},{sy}) cleared={cleared}px")
+
+        # Diagnostic report of large interior pure-white regions for visual audit
+        pockets = find_enclosed_white_pockets(tight, min_area=900, max_area=40000, white_tol=14.0)
+        if pockets:
+            print(f"  [inspect white islands] {name} ({tight.size}): {pockets[:5]}")
+
+        inner = target_size - 16
+        scale = min(inner / tight.width, inner / tight.height)
+        nw = max(1, int(round(tight.width * scale)))
+        nh = max(1, int(round(tight.height * scale)))
+        resized = tight.resize((nw, nh), Image.Resampling.LANCZOS)
+
+        # Foot-aligned bottom baseline with slight padding for grounding shadows
+        canvas = Image.new("RGBA", (target_size, target_size), (0, 0, 0, 0))
+        paste_x = (target_size - nw) // 2
+        paste_y = target_size - 8 - nh
+        canvas.paste(resized, (paste_x, paste_y), resized)
+
+        out_path = ECHOES_OUT / f"{name}.png"
+        canvas.save(out_path, optimize=True)
+        print(f"  [saved] echoes/{out_path.name}: {canvas.size} (content={nw}x{nh})")
+        outputs.append((name, canvas))
+    return outputs
+
+
+def build_echoes_preview(mobs: list[tuple[str, Image.Image]], bosses: list[tuple[str, Image.Image]]) -> None:
+    cell = 240
+    cols = 3
+    rows = 3
+    sheet = Image.new("RGB", (cols * cell, rows * cell), (60, 82, 58))
+    draw = ImageDraw.Draw(sheet)
+
+    all_items = mobs + bosses
+    for i, (name, img) in enumerate(all_items):
+        r, c = divmod(i, cols)
+        x0, y0 = c * cell, r * cell
+        # Alternate dark forest / dusk plum / deep velvet to audit white armor & ice transparency!
+        bg_a, bg_b = (
+            ((66, 98, 62), (54, 82, 52)) if r == 0 else
+            ((82, 62, 52), (68, 50, 42)) if r == 1 else
+            ((52, 34, 58), (42, 26, 48))
+        )
+        tile = 20
+        for ty in range(0, cell, tile):
+            for tx in range(0, cell, tile):
+                col = bg_a if ((tx // tile + ty // tile) % 2 == 0) else bg_b
+                draw.rectangle([x0 + tx, y0 + ty, x0 + tx + tile, y0 + ty + tile], fill=col)
+        thumb = img.copy()
+        thumb.thumbnail((cell - 18, cell - 26), Image.Resampling.LANCZOS)
+        sheet.paste(thumb, (x0 + (cell - thumb.width) // 2, y0 + cell - thumb.height - 20), thumb)
+        draw.text((x0 + 10, y0 + cell - 16), name, fill=(255, 248, 220))
+
+    sheet.save(ECHOES_PREVIEW_OUT)
+    print(f"  [preview] Saved echoes verification sheet to {ECHOES_PREVIEW_OUT}")
+
+
 def main() -> None:
+    import sys
+
     SPRITES_OUT.mkdir(parents=True, exist_ok=True)
     EMOTES_OUT.mkdir(parents=True, exist_ok=True)
+    ECHOES_OUT.mkdir(parents=True, exist_ok=True)
 
+    echoes_only = "--echoes-only" in sys.argv
     print(f"Raw directory: {RAW_DIR}")
-    print("\n1) Processing Phoebe 3-view...")
-    p_sprites = process_3view("phoebe", target_height=340)
 
-    print("\n2) Processing Phrolova 3-view...")
-    # Clear ONLY the 3 verified braid-loop negative-space gaps spotted visually in _preview_check.png
-    r_sprites = process_3view(
-        "phrolova",
-        target_height=340,
+    if not echoes_only:
+        print("\n1) Processing Phoebe 3-view...")
+        p_sprites = process_3view("phoebe", target_height=340)
+
+        print("\n2) Processing Phrolova 3-view...")
+        r_sprites = process_3view(
+            "phrolova",
+            target_height=340,
+            extra_pocket_seeds={
+                "side": [(373, 707)],
+                "back": [(270, 735), (517, 738)],
+            },
+        )
+
+        print("\n3) Processing Phoebe emotes (3x2)...")
+        p_emotes = process_emotes("phoebe", target_size=256)
+
+        print("\n4) Processing Phrolova emotes (3x2)...")
+        r_emotes = process_emotes("phrolova", target_size=256)
+
+        print("\n5) Processing cover art...")
+        process_cover()
+
+        print("\n6) Building character preview sheet...")
+        build_preview_sheet(p_sprites, r_sprites, p_emotes, r_emotes)
+
+    print("\n7) Processing Echo mobs (3x2)...")
+    mobs = process_echo_sheet("echoes_mobs", MOB_ECHO_NAMES, cols=3, rows=2, target_size=256)
+
+    print("\n8) Processing Echo bosses (3x1)...")
+    # Clear the 5 verified sealed background pockets trapped inside Nightmare Hecate's puppet strings/ribbons
+    # (far outside her porcelain face x~360..480 and dress!)
+    bosses = process_echo_sheet(
+        "echoes_bosses",
+        BOSS_ECHO_NAMES,
+        cols=3,
+        rows=1,
+        target_size=320,
         extra_pocket_seeds={
-            "side": [(373, 707)],
-            "back": [(270, 735), (517, 738)],
+            "nightmare_hecate": [
+                (243, 297),
+                (192, 458),
+                (586, 366),
+                (709, 286),
+                (670, 464),
+                (171, 266),
+                (281, 567),
+                (660, 235),
+            ]
         },
     )
 
-    print("\n3) Processing Phoebe emotes (3x2)...")
-    p_emotes = process_emotes("phoebe", target_size=256)
-
-    print("\n4) Processing Phrolova emotes (3x2)...")
-    r_emotes = process_emotes("phrolova", target_size=256)
-
-    print("\n5) Processing cover art...")
-    process_cover()
-
-    print("\n6) Building preview sheet...")
-    build_preview_sheet(p_sprites, r_sprites, p_emotes, r_emotes)
-    print("\nDone! 18 transparent sprites/emotes generated.")
+    print("\n9) Building echoes preview sheet...")
+    build_echoes_preview(mobs, bosses)
+    print("\nDone! Echo transparent sprites generated.")
 
 
 if __name__ == "__main__":

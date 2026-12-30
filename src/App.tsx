@@ -4,6 +4,7 @@ import { getDailySeed } from './engine/SeededRNG';
 import { GameEngine } from './game/GameEngine';
 import { META_UPGRADE_DEFS, getUpgradeCost, loadMetaSave, loadSettings, saveMetaSave } from './game/MetaStorage';
 import type { BiomeStage, DifficultyId, EmoteIndex, GameMode, GameSettings, HudSnapshot, MetaSave, MetaUpgrades } from './game/types';
+import { EchoLoadoutModal } from './ui/EchoLoadoutModal';
 import { EmoteGalleryModal } from './ui/EmoteGalleryModal';
 import { GameHUD } from './ui/GameHUD';
 import { GameOverModal } from './ui/GameOverModal';
@@ -24,11 +25,7 @@ export function App(): React.ReactElement {
     const isChallenge = p.get('mode') === 'challenge' && Boolean(seed);
     const st = Number(p.get('stage') ?? '1');
     const initialStage: BiomeStage = st === 2 ? 2 : st === 3 ? 3 : 1;
-    return {
-      initialSeed: seed || getDailySeed(),
-      isChallenge,
-      initialStage,
-    };
+    return { initialSeed: seed || getDailySeed(), isChallenge, initialStage };
   }, []);
 
   const [hud, setHud] = useState<HudSnapshot | null>(null);
@@ -57,14 +54,13 @@ export function App(): React.ReactElement {
     );
     engineRef.current = engine;
     void engine.init();
-
     return () => {
       engine.dispose();
       engineRef.current = null;
     };
   }, []);
 
-  const handleStart = (seed: string, mode: GameMode, isDaily: boolean, difficulty: DifficultyId) => {
+  const handleStart = (seed: string, mode: GameMode, difficulty: DifficultyId) => {
     const clean = seed.trim().toUpperCase() || getDailySeed();
     setLastSeedUsed(clean);
     setLastModeUsed(mode);
@@ -72,12 +68,7 @@ export function App(): React.ReactElement {
     setShowShop(false);
     setShowGallery(false);
     setShowPoster(false);
-    engineRef.current?.startRun(clean, mode, isDaily, difficulty, urlParams.initialStage);
-  };
-
-  const handleUpdateSettings = (next: GameSettings) => {
-    setSettings(next);
-    engineRef.current?.updateSettings(next);
+    engineRef.current?.startRun(clean, mode, difficulty, urlParams.initialStage);
   };
 
   const handleBuyMetaUpgrade = (key: keyof MetaUpgrades) => {
@@ -87,11 +78,7 @@ export function App(): React.ReactElement {
     if (rank >= def.maxRank) return;
     const cost = getUpgradeCost(def, rank);
     if (metaSave.tickets < cost) return;
-    const next: MetaSave = {
-      ...metaSave,
-      tickets: metaSave.tickets - cost,
-      upgrades: { ...metaSave.upgrades, [key]: rank + 1 },
-    };
+    const next: MetaSave = { ...metaSave, tickets: metaSave.tickets - cost, upgrades: { ...metaSave.upgrades, [key]: rank + 1 } };
     saveMetaSave(next);
     setMetaSave(next);
     engineRef.current?.setMetaSave(next);
@@ -110,7 +97,8 @@ export function App(): React.ReactElement {
           metaTickets={metaSave.tickets}
           bestSurvivalSec={metaSave.bestSurvivalSec}
           totalRuns={metaSave.totalRuns}
-          despairClears={metaSave.despairClears}
+          hologramClears={metaSave.hologramClears}
+          redMobKills={metaSave.redMobKills}
           onStart={handleStart}
           onOpenShop={() => setShowShop(true)}
           onOpenGallery={() => setShowGallery(true)}
@@ -118,14 +106,33 @@ export function App(): React.ReactElement {
         />
       )}
 
-      {hud && (phase === 'playing' || phase === 'paused' || phase === 'levelup') && (
+      {hud && (phase === 'playing' || phase === 'paused' || phase === 'levelup' || phase === 'loadout') && (
         <GameHUD
           hud={hud}
           onPause={() => engineRef.current?.togglePause()}
           onOpenSettings={() => setShowSettings(true)}
-          onTriggerBeat={() => engineRef.current?.getInput().triggerBeat()}
-          onTriggerOverdrive={() => engineRef.current?.getInput().triggerOverdrive()}
+          onOpenLoadout={() => engineRef.current?.toggleLoadout()}
+          onSwitchLeader={(to) => engineRef.current?.getInput().triggerSwitch(to)}
+          onTriggerSkill={() => engineRef.current?.getInput().triggerSkill()}
+          onTriggerLib={() => engineRef.current?.getInput().triggerLiberation()}
+          onTriggerEcho={() => engineRef.current?.getInput().triggerEcho()}
+          onTriggerAbsorb={() => engineRef.current?.getInput().triggerAbsorb()}
+          onTriggerParry={() => engineRef.current?.getInput().triggerParry()}
           onTriggerEmote={(idx: EmoteIndex) => engineRef.current?.triggerEmoteHotkey(idx)}
+        />
+      )}
+
+      {hud && phase === 'loadout' && (
+        <EchoLoadoutModal
+          equipped={hud.equippedEchoes}
+          inventory={hud.echoInventory}
+          costUsed={hud.echoCostUsed}
+          costMax={hud.echoCostMax}
+          activeSonatas={hud.activeSonatas}
+          onAutoEquip={() => engineRef.current?.autoEquipOptimal()}
+          onToggleEquip={(uid) => engineRef.current?.toggleEquipEcho(uid)}
+          onPromoteMain={(uid) => engineRef.current?.promoteMainEcho(uid)}
+          onClose={() => engineRef.current?.toggleLoadout()}
         />
       )}
 
@@ -133,18 +140,14 @@ export function App(): React.ReactElement {
         <LevelUpModal
           level={hud.level}
           choices={hud.upgradeChoices}
-          rerollCost={hud.rerollCost}
-          totalTickets={hud.totalMetaTickets}
           onSelect={(id) => engineRef.current?.selectUpgrade(id)}
-          onToggleLock={(id) => engineRef.current?.toggleLockChoice(id)}
-          onReroll={() => engineRef.current?.rerollChoices()}
         />
       )}
 
       {phase === 'paused' && (
         <PauseModal
           onResume={() => engineRef.current?.togglePause()}
-          onRestart={() => handleStart(lastSeedUsed, lastModeUsed, false, lastDifficulty)}
+          onRestart={() => handleStart(lastSeedUsed, lastModeUsed, lastDifficulty)}
           onOpenSettings={() => setShowSettings(true)}
           onMenu={() => engineRef.current?.returnToMenu()}
         />
@@ -155,7 +158,7 @@ export function App(): React.ReactElement {
           summary={hud.summary}
           onOpenPoster={() => setShowPoster(true)}
           onContinueEndless={() => engineRef.current?.continueEndless()}
-          onRestart={() => handleStart(lastSeedUsed, lastModeUsed, false, lastDifficulty)}
+          onRestart={() => handleStart(lastSeedUsed, lastModeUsed, lastDifficulty)}
           onMenu={() => engineRef.current?.returnToMenu()}
         />
       )}
@@ -171,7 +174,11 @@ export function App(): React.ReactElement {
       {showGallery && <EmoteGalleryModal onClose={() => setShowGallery(false)} />}
 
       {showSettings && (
-        <SettingsModal settings={settings} onChange={handleUpdateSettings} onClose={() => setShowSettings(false)} />
+        <SettingsModal
+          settings={settings}
+          onChange={(next) => { setSettings(next); engineRef.current?.updateSettings(next); }}
+          onClose={() => setShowSettings(false)}
+        />
       )}
     </div>
   );
