@@ -54,12 +54,14 @@ export function generateSharePosterDataUrl(
 
   // 2. Magazine Masthead
   ctx.textAlign = 'center';
-  ctx.fillStyle = summary.victory ? '#e11d48' : '#7c5c4a';
+  ctx.fillStyle = summary.despairEmblem ? '#b45309' : summary.victory ? '#e11d48' : '#7c5c4a';
   ctx.font = '900 22px "PingFang SC", "Microsoft YaHei UI", sans-serif';
   ctx.fillText(
-    summary.victory
-      ? '✦ 野餐协奏周刊 · 通关特辑 ✦'
-      : '✦ 野餐协奏周刊 · 翻车号外 ✦',
+    summary.despairEmblem
+      ? '👑 野餐协奏周刊 · 终末绝望金章特辑 👑'
+      : summary.victory
+        ? '✦ 野餐协奏周刊 · 通关特辑 ✦'
+        : '✦ 野餐协奏周刊 · 翻车号外 ✦',
     W / 2,
     86
   );
@@ -140,10 +142,10 @@ export function generateSharePosterDataUrl(
 
   // 5. Core Stat Grid (4 cards)
   const stats = [
-    { label: '存活时长', value: formatTime(summary.survivalSec), sub: `等级 Lv.${summary.level}` },
-    { label: '总击杀数', value: String(summary.kills), sub: `演出票 +${summary.ticketsEarned}` },
-    { label: 'Perfect 踩拍率', value: `${summary.perfectRate}%`, sub: `最高连击 ${summary.maxCombo}` },
-    { label: '协奏 / 拽回', value: `${summary.overdriveCount} / ${summary.yankCount}`, sub: `焦串彩蛋 ×${summary.charredCount}` },
+    { label: '存活时长', value: formatTime(summary.survivalSec), sub: `Lv.${summary.level} · 最高 ${summary.bestStyleRank}` },
+    { label: '击杀 / 抢点', value: `${summary.kills}/${summary.captureClears}`, sub: `演出票 +${summary.ticketsEarned}` },
+    { label: '画圈 / 弹反', value: `${summary.lassoCount}/${summary.parryCount}`, sub: `斩杀 ${summary.executeCount}` },
+    { label: '弹弓 / 闪避', value: `${summary.slingshotHits}/${summary.perfectDodges}`, sub: summary.despairEmblem ? '👑 绝望金章' : `P率 ${summary.perfectRate}%` },
   ];
   const sw = 182;
   const gap = 14;

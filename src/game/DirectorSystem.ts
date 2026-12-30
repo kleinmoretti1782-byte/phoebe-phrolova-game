@@ -1,145 +1,323 @@
 import type { SeededRNG } from '../engine/SeededRNG';
-import { WORLD_H, WORLD_MARGIN, WORLD_W, type BossKind, type EnemyKind } from './types';
-import type { BossEntity, EnemyEntity, PicnicProp } from './Entities';
+import {
+  DIFFICULTY_DEFS,
+  WORLD_H,
+  WORLD_MARGIN,
+  WORLD_W,
+  type BiomeStage,
+  type BossKind,
+  type DifficultyId,
+  type EliteAffix,
+  type EnemyKind,
+} from './types';
+import type {
+  ArenaObstacle,
+  BossEntity,
+  CaptureEventEntity,
+  EnemyEntity,
+  GrillVent,
+  PicnicPad,
+  PicnicProp,
+  Spotlight,
+} from './Entities';
 import { BOSS_DEFS } from './UpgradePool';
 
 export interface DirectorSpawnEvents {
   enemies: EnemyEntity[];
   boss?: BossEntity;
-  spawnAmbientBasket?: { x: number; y: number };
+  captureEvent?: CaptureEventEntity;
+}
+
+export interface ArenaLayout {
+  props: PicnicProp[];
+  obstacles: ArenaObstacle[];
+  picnicPads: PicnicPad[];
+  grillVents: GrillVent[];
+  spotlights: Spotlight[];
 }
 
 /**
- * 6-minute run director (plus Endless Overtime scaling).
- * Uses deterministic SeededRNG so identical challenge seeds reproduce exact waves,
- * picnic baskets, and boss appearances.
+ * v2.0 Tactical Formation Director & 3-Stage Arena Layout Generator.
+ * - Tactical squad formations (shield wall + rear snipers, 4-corner assassin box,
+ *   choir parry squads, tuba buffer escorts).
+ * - 45s Elite Affixes (`clone`, `barrage`, `berserk`) scaled by difficulty.
+ * - 45s Timed BBQ Capture Events for healing & bonus loot (no free floor heals!).
  */
 export class DirectorSystem {
   private nextId = 1;
-  private spawnTimer = 0.4;
-  private basketTimer = 9;
+  private waveTimer = 0.6;
+  private eliteTimer = 28; // First elite appears briskly at ~28s, then every 45s (faster on Despair!)
+  private captureTimer = 36;
   private spawnedBosses = new Set<BossKind>();
-  private endlessBossTimer = 90;
+  private endlessBossTimer = 85;
+  private waveIndex = 0;
 
   reset(): void {
     this.nextId = 1;
-    this.spawnTimer = 0.35;
-    this.basketTimer = 8;
+    this.waveTimer = 0.5;
+    this.eliteTimer = 28;
+    this.captureTimer = 36;
     this.spawnedBosses.clear();
-    this.endlessBossTimer = 90;
+    this.endlessBossTimer = 85;
+    this.waveIndex = 0;
   }
 
   allocateId(): number {
     return this.nextId++;
   }
 
-  generateMeadowProps(rng: SeededRNG): PicnicProp[] {
+  generateArenaLayout(rng: SeededRNG): ArenaLayout {
     const props: PicnicProp[] = [];
+    const obstacles: ArenaObstacle[] = [];
+    const picnicPads: PicnicPad[] = [];
+    const grillVents: GrillVent[] = [];
+    const spotlights: Spotlight[] = [];
 
-    // 4 cozy checkered picnic blankets scattered cleanly across the meadow
-    const blanketCenters = [
-      { x: WORLD_W * 0.5, y: WORLD_H * 0.5 },
-      { x: WORLD_W * 0.25, y: WORLD_H * 0.34 },
-      { x: WORLD_W * 0.76, y: WORLD_H * 0.36 },
-      { x: WORLD_W * 0.32, y: WORLD_H * 0.74 },
-      { x: WORLD_W * 0.72, y: WORLD_H * 0.72 },
+    const cx = WORLD_W * 0.5;
+    const cy = WORLD_H * 0.5;
+
+    // 1. Checkered Picnic Speed/Attack Boost Pads (strategically placed across arena!)
+    const padCoords = [
+      { x: cx, y: cy, w: 220, h: 160, rot: -0.04 },
+      { x: cx - 540, y: cy - 420, w: 190, h: 140, rot: 0.1 },
+      { x: cx + 540, y: cy - 420, w: 190, h: 140, rot: -0.1 },
+      { x: cx - 560, y: cy + 440, w: 190, h: 140, rot: -0.08 },
+      { x: cx + 560, y: cy + 440, w: 190, h: 140, rot: 0.08 },
     ];
-    for (let i = 0; i < blanketCenters.length; i++) {
-      props.push({
-        x: blanketCenters[i].x,
-        y: blanketCenters[i].y,
-        kind: 'blanket',
-        scale: i === 0 ? 1.25 : rng.range(0.88, 1.12),
-        rot: i === 0 ? -0.06 : rng.range(-0.18, 0.18),
-        colorVariant: i % 2,
+    padCoords.forEach((p, idx) => {
+      picnicPads.push({ ...p, variant: idx % 2 });
+    });
+
+    // 2. Stage 1 Physical Cover: Wooden Fences & Storybook Boulders (block bullets & guide kiting!)
+    const fencePositions = [
+      { x: cx - 320, y: cy - 220, w: 150, h: 32 },
+      { x: cx + 320, y: cy - 220, w: 150, h: 32 },
+      { x: cx - 320, y: cy + 240, w: 150, h: 32 },
+      { x: cx + 320, y: cy + 240, w: 150, h: 32 },
+      { x: cx - 760, y: cy, w: 34, h: 165 },
+      { x: cx + 760, y: cy, w: 34, h: 165 },
+      { x: cx, y: cy - 640, w: 190, h: 32 },
+      { x: cx, y: cy + 640, w: 190, h: 32 },
+    ];
+    for (const f of fencePositions) {
+      obstacles.push({
+        id: this.nextId++,
+        kind: 'fence',
+        x: f.x,
+        y: f.y,
+        w: f.w,
+        h: f.h,
+        radius: Math.max(f.w, f.h) * 0.45,
+        hp: 99999,
+        maxHp: 99999,
+        minStage: 1,
+        fuseTimer: 0,
+        hitFlash: 0,
+        broken: false,
       });
     }
 
-    // Little daisy & clover flower clusters
-    for (let i = 0; i < 65; i++) {
+    // Scenic boulders giving circular cover
+    const boulderRing = [
+      { x: cx - 880, y: cy - 660 },
+      { x: cx + 880, y: cy - 660 },
+      { x: cx - 880, y: cy + 660 },
+      { x: cx + 880, y: cy + 660 },
+      { x: cx - 1020, y: cy - 220 },
+      { x: cx + 1020, y: cy + 220 },
+    ];
+    for (const b of boulderRing) {
+      obstacles.push({
+        id: this.nextId++,
+        kind: 'boulder',
+        x: b.x,
+        y: b.y,
+        w: 84,
+        h: 72,
+        radius: 40,
+        hp: 99999,
+        maxHp: 99999,
+        minStage: 1,
+        fuseTimer: 0,
+        hitFlash: 0,
+        broken: false,
+      });
+    }
+
+    // Smashable Picnic Supply Crates (drop tickets or occasional skewer!)
+    for (let i = 0; i < 14; i++) {
+      const ang = (i / 14) * Math.PI * 2 + rng.range(-0.15, 0.15);
+      const dist = rng.range(360, 1080);
+      obstacles.push({
+        id: this.nextId++,
+        kind: 'crate',
+        x: Math.max(WORLD_MARGIN + 90, Math.min(WORLD_W - WORLD_MARGIN - 90, cx + Math.cos(ang) * dist)),
+        y: Math.max(WORLD_MARGIN + 90, Math.min(WORLD_H - WORLD_MARGIN - 90, cy + Math.sin(ang) * dist)),
+        w: 44,
+        h: 44,
+        radius: 26,
+        hp: 36,
+        maxHp: 36,
+        minStage: 1,
+        fuseTimer: 0,
+        hitFlash: 0,
+        broken: false,
+      });
+    }
+
+    // 3. Stage 2 Explosive Red-Oil Charcoal Barrels (detonated by slingshot or skewer!)
+    for (let i = 0; i < 12; i++) {
+      const ang = (i / 12) * Math.PI * 2 + 0.25;
+      const dist = i % 2 === 0 ? 440 : 780;
+      obstacles.push({
+        id: this.nextId++,
+        kind: 'barrel',
+        x: Math.max(WORLD_MARGIN + 100, Math.min(WORLD_W - WORLD_MARGIN - 100, cx + Math.cos(ang) * dist)),
+        y: Math.max(WORLD_MARGIN + 100, Math.min(WORLD_H - WORLD_MARGIN - 100, cy + Math.sin(ang) * dist)),
+        w: 42,
+        h: 46,
+        radius: 25,
+        hp: 25,
+        maxHp: 25,
+        minStage: 2,
+        fuseTimer: 0,
+        hitFlash: 0,
+        broken: false,
+      });
+    }
+
+    // 4. Stage 2 Periodic Floor Grill Vents (blink yellow 1.5s -> erupt fire hurting BOTH foes & player!)
+    const ventPositions = [
+      { x: cx - 340, y: cy, w: 72, h: 250, offset: 0 },
+      { x: cx + 340, y: cy, w: 72, h: 250, offset: 2.2 },
+      { x: cx, y: cy - 390, w: 280, h: 68, offset: 1.1 },
+      { x: cx, y: cy + 390, w: 280, h: 68, offset: 3.3 },
+      { x: cx - 720, y: cy - 480, w: 210, h: 64, offset: 0.7 },
+      { x: cx + 720, y: cy + 480, w: 210, h: 64, offset: 2.8 },
+    ];
+    for (const v of ventPositions) {
+      grillVents.push({
+        id: this.nextId++,
+        x: v.x,
+        y: v.y,
+        w: v.w,
+        h: v.h,
+        cycleTimer: v.offset,
+        state: 'idle',
+        tickCd: 0,
+      });
+    }
+
+    // 5. Stage 3 Dynamic Moving Stage Spotlights (+60% crit & dmg inside!)
+    spotlights.push(
+      { x: cx - 220, y: cy, radius: 195, vx: 62, vy: 44, phase: 0 },
+      { x: cx + 220, y: cy - 80, radius: 195, vx: -54, vy: 58, phase: 2.1 }
+    );
+
+    // 6. Decorative flowers, spider-lily patches & ambient perimeter trees
+    for (let i = 0; i < 90; i++) {
       props.push({
-        x: rng.range(WORLD_MARGIN + 40, WORLD_W - WORLD_MARGIN - 40),
-        y: rng.range(WORLD_MARGIN + 40, WORLD_H - WORLD_MARGIN - 40),
-        kind: i % 5 === 0 ? 'lily_patch' : 'flowers',
-        scale: rng.range(0.75, 1.3),
+        x: rng.range(WORLD_MARGIN + 36, WORLD_W - WORLD_MARGIN - 36),
+        y: rng.range(WORLD_MARGIN + 36, WORLD_H - WORLD_MARGIN - 36),
+        kind: i % 4 === 0 ? 'lily_patch' : 'flowers',
+        scale: rng.range(0.8, 1.3),
         rot: rng.range(0, Math.PI * 2),
         colorVariant: rng.int(0, 3),
       });
     }
-
-    // Perimeter trees & flowering bushes outside play fence for storybook depth
-    for (let x = 80; x <= WORLD_W - 80; x += 150) {
-      props.push({ x: x + rng.range(-20, 20), y: 26, kind: rng.chance(0.55) ? 'tree' : 'bush', scale: rng.range(0.9, 1.25), rot: 0, colorVariant: rng.int(0, 2) });
-      props.push({ x: x + rng.range(-20, 20), y: WORLD_H - 18, kind: rng.chance(0.5) ? 'bush' : 'tree', scale: rng.range(0.85, 1.15), rot: 0, colorVariant: rng.int(0, 2) });
+    for (let x = 90; x <= WORLD_W - 90; x += 170) {
+      props.push({ x, y: 34, kind: 'tree', scale: rng.range(0.95, 1.25), rot: 0, colorVariant: rng.int(0, 2) });
+      props.push({ x, y: WORLD_H - 26, kind: 'bush', scale: rng.range(0.9, 1.2), rot: 0, colorVariant: rng.int(0, 2) });
     }
-    for (let y = 140; y <= WORLD_H - 140; y += 160) {
-      props.push({ x: 30, y: y + rng.range(-20, 20), kind: rng.chance(0.6) ? 'tree' : 'bush', scale: rng.range(0.9, 1.2), rot: 0, colorVariant: rng.int(0, 2) });
-      props.push({ x: WORLD_W - 30, y: y + rng.range(-20, 20), kind: rng.chance(0.6) ? 'tree' : 'bush', scale: rng.range(0.9, 1.2), rot: 0, colorVariant: rng.int(0, 2) });
+    for (let y = 160; y <= WORLD_H - 160; y += 180) {
+      props.push({ x: 34, y, kind: 'tree', scale: rng.range(0.95, 1.2), rot: 0, colorVariant: rng.int(0, 2) });
+      props.push({ x: WORLD_W - 34, y, kind: 'bush', scale: rng.range(0.9, 1.2), rot: 0, colorVariant: rng.int(0, 2) });
     }
 
-    return props;
+    return { props, obstacles, picnicPads, grillVents, spotlights };
   }
 
-  private createEnemy(
+  public createEnemy(
     kind: EnemyKind,
     x: number,
     y: number,
     timeSec: number,
+    difficulty: DifficultyId,
     elite: boolean,
-    rng: SeededRNG
+    rng: SeededRNG,
+    affix?: EliteAffix,
+    isClone = false
   ): EnemyEntity {
+    const diff = DIFFICULTY_DEFS[difficulty];
     const minutes = timeSec / 60;
-    const hpScale = (1 + minutes * 0.48 + Math.max(0, minutes - 6) * 0.55) * (elite ? 3.4 : 1);
-    const dmgScale = 1 + minutes * 0.14;
+    const hpScale =
+      (1 + minutes * 0.42 + Math.max(0, minutes - 6) * 0.45) *
+      diff.enemyHpMult *
+      (elite ? 3.1 : 1) *
+      (isClone ? 0.55 : 1);
+    const dmgScale = (1 + minutes * 0.12) * diff.enemyDmgMult;
 
     const baseStats: Record<EnemyKind, { r: number; hp: number; spd: number; dmg: number; xp: number }> = {
-      greedy_slime: { r: 21, hp: 30, spd: 86, dmg: 9, xp: 10 },
-      offkey_ghost: { r: 23, hp: 38, spd: 68, dmg: 11, xp: 14 },
-      charcoal_bomb: { r: 20, hp: 28, spd: 102, dmg: 13, xp: 14 },
-      queue_shield: { r: 27, hp: 82, spd: 62, dmg: 14, xp: 22 },
-      metronome_imp: { r: 21, hp: 46, spd: 76, dmg: 12, xp: 18 },
+      queue_shield: { r: 27, hp: 78, spd: 78, dmg: 13, xp: 20 },
+      offkey_sniper: { r: 22, hp: 46, spd: 86, dmg: 22, xp: 22 },
+      charcoal_thrower: { r: 22, hp: 50, spd: 82, dmg: 14, xp: 18 },
+      metronome_assassin: { r: 21, hp: 48, spd: 96, dmg: 16, xp: 22 },
+      tuba_buffer: { r: 26, hp: 86, spd: 68, dmg: 10, xp: 28 },
+      choir_ghost: { r: 21, hp: 38, spd: 74, dmg: 12, xp: 15 },
     };
-
     const st = baseStats[kind];
+    const chosenAffix = elite ? (affix ?? rng.pick(['clone', 'barrage', 'berserk'] as EliteAffix[])) : undefined;
+
     return {
       id: this.nextId++,
       kind,
-      x,
-      y,
+      x: Math.max(WORLD_MARGIN + 24, Math.min(WORLD_W - WORLD_MARGIN - 24, x)),
+      y: Math.max(WORLD_MARGIN + 24, Math.min(WORLD_H - WORLD_MARGIN - 24, y)),
       vx: 0,
       vy: 0,
-      radius: elite ? st.r * 1.32 : st.r,
+      radius: elite ? st.r * 1.28 : isClone ? st.r * 0.85 : st.r,
       hp: Math.round(st.hp * hpScale),
       maxHp: Math.round(st.hp * hpScale),
-      speed: st.spd * (elite ? 1.12 : rng.range(0.92, 1.08)),
+      speed: st.spd * (elite ? 1.1 : rng.range(0.94, 1.08)),
       damage: Math.round(st.dmg * dmgScale),
-      xpValue: elite ? st.xp * 4 : st.xp,
+      xpValue: elite ? st.xp * 4 : isClone ? 8 : st.xp,
       elite,
+      affix: chosenAffix,
+      affixCd: rng.range(2.6, 4.2),
+      isClone,
+      shieldBroken: false,
+      shieldedByBuffer: false,
+      buffTimer: 0,
+      executeReady: false,
       hitFlash: 0,
       stunTimer: 0,
       slowTimer: 0,
       vulnTimer: 0,
       burnTick: 0,
-      attackCd: rng.range(1.6, 3.2),
+      attackCd: rng.range(1.2, 2.8),
       facingX: 1,
       facingY: 0,
       wobblePhase: rng.range(0, Math.PI * 2),
       lilyMarked: false,
       lilyTimer: 0,
-      beatDashTimer: 0,
-      beatDashDirX: 0,
-      beatDashDirY: 0,
+      sniperState: 'kite',
+      aimTimer: 0,
+      aimAngle: 0,
+      teleportWarnTimer: 0,
+      teleportTargetX: x,
+      teleportTargetY: y,
       tetherHitCd: 0,
     };
   }
 
-  private createBoss(kind: BossKind, x: number, y: number, timeSec: number): BossEntity {
+  public createBoss(kind: BossKind, x: number, y: number, timeSec: number, difficulty: DifficultyId): BossEntity {
     const def = BOSS_DEFS[kind];
-    const scale = timeSec > 400 ? 1 + (timeSec - 360) / 180 : 1;
+    const diff = DIFFICULTY_DEFS[difficulty];
+    const scale = (timeSec > 400 ? 1 + (timeSec - 360) / 180 : 1) * diff.enemyHpMult;
     const stats: Record<BossKind, { r: number; hp: number; shield: number }> = {
-      tuba_giant: { r: 58, hp: 1450, shield: 320 },
-      charcoal_knight: { r: 54, hp: 2550, shield: 0 },
-      finale_maestro: { r: 64, hp: 4600, shield: 520 },
+      tuba_giant: { r: 58, hp: 1650, shield: 420 },
+      charcoal_knight: { r: 54, hp: 2800, shield: 260 },
+      finale_maestro: { r: 64, hp: 4800, shield: 600 },
     };
     const s = stats[kind];
     return {
@@ -162,122 +340,174 @@ export class DirectorSystem {
       lilyMarked: false,
       state: 'chase',
       stateTimer: 1.5,
-      actionCd: 2.2,
+      actionCd: 2.0,
       chargeDirX: 1,
       chargeDirY: 0,
       laserAngle: 0,
-      laserSpeed: 0.72,
+      laserSpeed: difficulty === 'despair' ? 1.05 : 0.78,
       laserActive: false,
       tetherHitCd: 0,
       wobblePhase: 0,
     };
   }
 
-  private pickSpawnPos(centerX: number, centerY: number, rng: SeededRNG, minDist = 470, maxDist = 660): { x: number; y: number } {
-    for (let i = 0; i < 6; i++) {
-      const ang = rng.range(0, Math.PI * 2);
-      const dist = rng.range(minDist, maxDist);
-      const x = Math.max(WORLD_MARGIN + 32, Math.min(WORLD_W - WORLD_MARGIN - 32, centerX + Math.cos(ang) * dist));
-      const y = Math.max(WORLD_MARGIN + 32, Math.min(WORLD_H - WORLD_MARGIN - 32, centerY + Math.sin(ang) * dist));
-      if (Math.hypot(x - centerX, y - centerY) > 260) {
-        return { x, y };
-      }
-    }
+  private clampArena(x: number, y: number): { x: number; y: number } {
     return {
-      x: centerX > WORLD_W / 2 ? centerX - 420 : centerX + 420,
-      y: centerY,
+      x: Math.max(WORLD_MARGIN + 40, Math.min(WORLD_W - WORLD_MARGIN - 40, x)),
+      y: Math.max(WORLD_MARGIN + 40, Math.min(WORLD_H - WORLD_MARGIN - 40, y)),
     };
   }
 
   update(
     dt: number,
     timeSec: number,
+    biomeStage: BiomeStage,
+    difficulty: DifficultyId,
     currentEnemyCount: number,
     hasActiveBoss: boolean,
+    hasActiveCapture: boolean,
     isEndless: boolean,
     playerX: number,
     playerY: number,
     hyperRatio: number,
-    skewerDropMult: number,
+    extraEliteChance: number,
     rng: SeededRNG
   ): DirectorSpawnEvents {
     const out: DirectorSpawnEvents = { enemies: [] };
+    const diff = DIFFICULTY_DEFS[difficulty];
 
-    // Scheduled Bosses at 2:00, 4:00, 6:00 (only if no boss alive)
+    // 1. Scheduled Stage Bosses at 2:00, 4:00, 6:00
     if (!hasActiveBoss) {
       const schedule: BossKind[] = ['tuba_giant', 'charcoal_knight', 'finale_maestro'];
       for (const bk of schedule) {
         if (!this.spawnedBosses.has(bk) && timeSec >= BOSS_DEFS[bk].spawnSec) {
           this.spawnedBosses.add(bk);
-          const pos = this.pickSpawnPos(playerX, playerY, rng, 420, 500);
-          out.boss = this.createBoss(bk, pos.x, pos.y, timeSec);
+          const ang = rng.range(0, Math.PI * 2);
+          const pos = this.clampArena(playerX + Math.cos(ang) * 440, playerY + Math.sin(ang) * 440);
+          out.boss = this.createBoss(bk, pos.x, pos.y, timeSec, difficulty);
           break;
         }
       }
-      if (!out.boss && isEndless && timeSec > 380) {
+      if (!out.boss && isEndless && timeSec > 390) {
         this.endlessBossTimer -= dt;
         if (this.endlessBossTimer <= 0) {
-          this.endlessBossTimer = 85;
+          this.endlessBossTimer = 80;
           const bk = rng.pick(schedule);
-          const pos = this.pickSpawnPos(playerX, playerY, rng, 420, 520);
-          out.boss = this.createBoss(bk, pos.x, pos.y, timeSec);
+          const ang = rng.range(0, Math.PI * 2);
+          const pos = this.clampArena(playerX + Math.cos(ang) * 460, playerY + Math.sin(ang) * 460);
+          out.boss = this.createBoss(bk, pos.x, pos.y, timeSec, difficulty);
         }
       }
     }
 
-    // Periodic ambient picnic basket / skewer drops across the meadow
-    this.basketTimer -= dt * skewerDropMult;
-    if (this.basketTimer <= 0) {
-      this.basketTimer = rng.range(11, 15.5);
-      out.spawnAmbientBasket = this.pickSpawnPos(playerX, playerY, rng, 180, 400);
+    // 2. Timed BBQ Capture Event every 45s (primary source of heals & relic orbs!)
+    if (!hasActiveCapture) {
+      this.captureTimer -= dt;
+      if (this.captureTimer <= 0) {
+        this.captureTimer = 45;
+        const ang = rng.range(0, Math.PI * 2);
+        const dist = rng.range(380, 640);
+        const pos = this.clampArena(playerX + Math.cos(ang) * dist, playerY + Math.sin(ang) * dist);
+        const names = ['天降烧烤摊', '秘制炭火席', 'VIP 指挥补给台'];
+        out.captureEvent = {
+          id: this.nextId++,
+          name: names[(biomeStage - 1) % names.length],
+          x: pos.x,
+          y: pos.y,
+          radius: 118,
+          progressSec: 0,
+          requiredSec: 5.0,
+          lifeSec: 28,
+          maxLifeSec: 28,
+          completed: false,
+          inside: false,
+          spawnTickCd: 1.0,
+        };
+      }
     }
 
-    // Enemy wave spawning (smoothly capped at 260 active for buttery 60fps)
-    const maxCap = Math.min(260, 46 + Math.floor(timeSec * 0.65));
-    this.spawnTimer -= dt;
-    if (this.spawnTimer <= 0 && currentEnemyCount < maxCap) {
-      const progress = Math.min(1, timeSec / 360);
-      const interval = Math.max(0.45, 1.38 - progress * 0.85);
-      this.spawnTimer = interval;
+    // 3. Dedicated 45s Affix Elite Wave (doubled on Despair!)
+    this.eliteTimer -= dt * (1 + extraEliteChance * 0.45);
+    if (this.eliteTimer <= 0 && currentEnemyCount < 160) {
+      this.eliteTimer = difficulty === 'despair' ? 28 : 45;
+      const eliteCount = difficulty === 'despair' ? 2 : 1;
+      for (let i = 0; i < eliteCount; i++) {
+        const ang = rng.range(0, Math.PI * 2);
+        const pos = this.clampArena(playerX + Math.cos(ang) * 470, playerY + Math.sin(ang) * 470);
+        const kindPool: EnemyKind[] =
+          biomeStage === 1
+            ? ['queue_shield', 'choir_ghost', 'offkey_sniper']
+            : ['queue_shield', 'offkey_sniper', 'charcoal_thrower', 'metronome_assassin', 'tuba_buffer'];
+        const affix = rng.pick(['clone', 'barrage', 'berserk'] as EliteAffix[]);
+        out.enemies.push(this.createEnemy(rng.pick(kindPool), pos.x, pos.y, timeSec, difficulty, true, rng, affix));
+      }
+    }
 
-      // High Hyper gauge = "troublemaker aura" attracts extra monsters & elites (high risk / high reward!)
-      const batchSize = Math.min(
-        maxCap - currentEnemyCount,
-        2 + Math.floor(progress * 6) + (hyperRatio > 0.6 ? 2 : 0)
-      );
-      const eliteChance = Math.min(0.24, 0.025 + progress * 0.08 + hyperRatio * 0.1);
+    // 4. Tactical Squad Formations (no more mindless uniform sprinkling!)
+    const maxCap = Math.min(180, 38 + biomeStage * 22 + Math.floor(timeSec * 0.25));
+    this.waveTimer -= dt;
+    if (this.waveTimer <= 0 && currentEnemyCount < maxCap) {
+      this.waveIndex++;
+      const cadenceBase = biomeStage === 1 ? 4.4 : biomeStage === 2 ? 3.8 : 3.3;
+      this.waveTimer = Math.max(2.2, cadenceBase - (difficulty === 'despair' ? 0.55 : 0) - hyperRatio * 0.45);
 
-      for (let i = 0; i < batchSize; i++) {
-        const pos = this.pickSpawnPos(playerX, playerY, rng);
-        const r = rng.next();
-        let kind: EnemyKind = 'greedy_slime';
-        if (timeSec < 25) {
-          kind = r < 0.78 ? 'greedy_slime' : 'offkey_ghost';
-        } else if (timeSec < 75) {
-          kind = r < 0.45 ? 'greedy_slime' : r < 0.72 ? 'offkey_ghost' : 'charcoal_bomb';
-        } else if (timeSec < 150) {
-          kind =
-            r < 0.32
-              ? 'greedy_slime'
-              : r < 0.54
-                ? 'offkey_ghost'
-                : r < 0.74
-                  ? 'charcoal_bomb'
-                  : 'queue_shield';
-        } else {
-          kind =
-            r < 0.24
-              ? 'greedy_slime'
-              : r < 0.44
-                ? 'offkey_ghost'
-                : r < 0.62
-                  ? 'charcoal_bomb'
-                  : r < 0.8
-                    ? 'queue_shield'
-                    : 'metronome_imp';
+      const dir = rng.range(0, Math.PI * 2);
+      const anchor = this.clampArena(playerX + Math.cos(dir) * 480, playerY + Math.sin(dir) * 480);
+      const formationRoll = this.waveIndex % 5;
+      const promoteElite = rng.chance((0.06 + hyperRatio * 0.08) * diff.eliteMult);
+
+      if (formationRoll === 0) {
+        // Formation A: Choir Parry Squad (3~5 ghosts firing parryable purple-red orbs!)
+        const count = difficulty === 'despair' ? 5 : 3 + (biomeStage >= 2 ? 1 : 0);
+        for (let i = 0; i < count; i++) {
+          const perp = dir + Math.PI / 2;
+          const off = (i - (count - 1) / 2) * 58;
+          out.enemies.push(
+            this.createEnemy('choir_ghost', anchor.x + Math.cos(perp) * off, anchor.y + Math.sin(perp) * off, timeSec, difficulty, promoteElite && i === 0, rng)
+          );
         }
-        const elite = timeSec > 35 && rng.chance(eliteChance);
-        out.enemies.push(this.createEnemy(kind, pos.x, pos.y, timeSec, elite, rng));
+      } else if (formationRoll === 1) {
+        // Formation B: Shield Wall + Rear Snipers (classic tactical puzzle!)
+        const perp = dir + Math.PI / 2;
+        for (let i = -1; i <= 1; i++) {
+          out.enemies.push(
+            this.createEnemy('queue_shield', anchor.x + Math.cos(perp) * i * 62, anchor.y + Math.sin(perp) * i * 62, timeSec, difficulty, false, rng)
+          );
+        }
+        const sniperCount = difficulty === 'casual' ? 1 : 2;
+        for (let i = 0; i < sniperCount; i++) {
+          const backX = anchor.x + Math.cos(dir) * 110 + Math.cos(perp) * (i === 0 ? -55 : 55);
+          const backY = anchor.y + Math.sin(dir) * 110 + Math.sin(perp) * (i === 0 ? -55 : 55);
+          out.enemies.push(
+            this.createEnemy('offkey_sniper', backX, backY, timeSec, difficulty, promoteElite && i === 0, rng)
+          );
+        }
+      } else if (formationRoll === 2) {
+        // Formation C: 4-Corner Beat-4 Assassin Surround Net
+        const count = difficulty === 'casual' ? 2 : difficulty === 'despair' ? 4 : 3;
+        for (let i = 0; i < count; i++) {
+          const a = dir + (i * Math.PI * 2) / count;
+          const p = this.clampArena(playerX + Math.cos(a) * 430, playerY + Math.sin(a) * 430);
+          out.enemies.push(this.createEnemy('metronome_assassin', p.x, p.y, timeSec, difficulty, false, rng));
+        }
+      } else if (formationRoll === 3) {
+        // Formation D: Tuba Buffer High-Priority Escort!
+        out.enemies.push(this.createEnemy('tuba_buffer', anchor.x, anchor.y, timeSec, difficulty, promoteElite, rng));
+        for (let i = 0; i < 3; i++) {
+          const a = (i * Math.PI * 2) / 3;
+          out.enemies.push(
+            this.createEnemy(i === 0 ? 'queue_shield' : 'choir_ghost', anchor.x + Math.cos(a) * 76, anchor.y + Math.sin(a) * 76, timeSec, difficulty, false, rng)
+          );
+        }
+      } else {
+        // Formation E: Charcoal Thrower Pinch (fire puddles seal wide circle kiting!)
+        for (let i = 0; i < 2; i++) {
+          const a = dir + (i === 0 ? -0.5 : 0.5);
+          const p = this.clampArena(playerX + Math.cos(a) * 460, playerY + Math.sin(a) * 460);
+          out.enemies.push(this.createEnemy('charcoal_thrower', p.x, p.y, timeSec, difficulty, false, rng));
+        }
+        out.enemies.push(this.createEnemy('queue_shield', anchor.x, anchor.y, timeSec, difficulty, false, rng));
+        out.enemies.push(this.createEnemy('choir_ghost', anchor.x + 50, anchor.y + 40, timeSec, difficulty, false, rng));
       }
     }
 

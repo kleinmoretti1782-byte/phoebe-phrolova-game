@@ -124,6 +124,12 @@ export const LevelUpModal: React.FC<LevelUpModalProps> = ({
                     {ch.description}
                   </p>
 
+                  {ch.tradeoff && (
+                    <div className="mt-2 rounded-xl border border-[#dc2626]/60 bg-[#fee2e2] px-2.5 py-1 text-[11px] font-black text-[#991b1b]">
+                      ⚠ {ch.tradeoff}
+                    </div>
+                  )}
+
                   {ch.evolutionHint && (
                     <div
                       className={`mt-2.5 rounded-xl border border-ink/60 px-2.5 py-1 text-[11px] font-black ${

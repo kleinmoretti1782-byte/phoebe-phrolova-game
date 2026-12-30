@@ -28,35 +28,52 @@ export const EMOTE_CATALOG: EmoteMeta[] = [
 export const BANTER_LINES = {
   yank: [
     { phoebe: '欸？怎么飞回来啦！', phrolova: '琴弦都快扯断了，给我待在身边！' },
-    { phoebe: '我只是想追那只烤串怪嘛！', phrolova: '追丢了你自己负责，回来！' },
-    { phoebe: '哇——好有弹性的绳子！', phrolova: '……这不是跳绳，是共鸣弦！' },
+    { phoebe: '我只是想画个大圈嘛！', phrolova: '绕太大了，收网的时候看着点。' },
+  ],
+  lasso: [
+    { phoebe: '全套进圈圈啦——！', phrolova: '干得漂亮，彼岸花收网绞杀！' },
+    { phoebe: '打包带走！', phrolova: '护盾全碎，一个也别想跑。' },
+  ],
+  slingshot: [
+    { phoebe: '呜哇哇飞出去啦——！', phrolova: '抓紧帽子，给我砸碎前面那个盾！' },
+    { phoebe: '人体炮弹啾比！', phrolova: '……别撞歪了，看准红桶。' },
+  ],
+  parry: [
+    { phoebe: '弹回去啦！好帅！', phrolova: '300% 金色反击——滑铲已重置！' },
+    { phoebe: '叮——！', phrolova: '这才是真正的指挥弹反。' },
+  ],
+  capture: [
+    { phoebe: '烤串摊守住啦，开饭！', phrolova: '抢点成功，快拿补给别发呆。' },
+  ],
+  biome2: [
+    { phoebe: '哇，天黑了还点起烤架啦！', phrolova: '注意地面黄灯——喷火敌我同伤，引怪上去！' },
+  ],
+  biome3: [
+    { phoebe: '好酷的舞台灯光！', phrolova: '终末歌剧院开演！站进聚光灯增伤 60%！' },
   ],
   pickupSkewer: [
     { phoebe: '真香！分你一口！', phrolova: '……我只吃边上不辣的那块。' },
-    { phoebe: '烤串万岁——！', phrolova: '注意别滴油在琴弦上。' },
   ],
   charred: [
     { phoebe: '咳咳咳！！这串喷火啦！', phrolova: '早就说了别烤过头……快离我远点！' },
   ],
   missBeat: [
-    { phoebe: '哎呀手滑了！', phrolova: '我的耳朵……刚那一下绝对走音了。' },
-    { phoebe: '再来一次肯定中！', phrolova: '第四拍！是第四拍！红圈闪的时候！' },
+    { phoebe: '哎呀弹偏了！', phrolova: '看紫红弹幕进圈再按空格！' },
   ],
   combo10: [
-    { phoebe: '哼哼，本啾比是节奏天才！', phrolova: '……勉强算是及格了。别得意。' },
-    { phoebe: '弗诺诺你是不是笑啦？', phrolova: '没、没有！那是灯光反光！' },
+    { phoebe: '哼哼，本啾比是动作天才！', phrolova: '……勉强算是 SSS 苗子吧。别得意。' },
   ],
   overdrive: [
     { phoebe: '超级闪耀二重奏——出发！', phrolova: '协奏过载展开，跟上我的指挥！' },
   ],
   lowHp: [
-    { phoebe: '呜哇哇要吃光烤串才能撑住！', phrolova: '我已经能看见自己的魂在飘了……' },
+    { phoebe: '呜哇哇快去找限时烧烤摊！', phrolova: '再挨两下我的魂就要飘出来了……' },
   ],
   revive: [
     { phoebe: '唔…还好留了半串肉！', phrolova: '下次敢这么乱冲，连半串都没得吃。' },
   ],
   levelUp: [
-    { phoebe: '升级啦升级啦！', phrolova: '挑个靠谱的，别全拿零食。' },
+    { phoebe: '升级啦升级啦！', phrolova: '挑个机制质变的，代价自己衡量。' },
   ],
 };
 
@@ -130,7 +147,7 @@ export class BanterSystem {
       return;
     }
 
-    if (hpRatio <= 0.25) {
+    if (hpRatio <= 0.28) {
       if (this.phoebeEmote !== 5) this.setEmote('phoebe', 5);
       if (this.phrolovaEmote !== 5) this.setEmote('phrolova', 5);
       if (timeSec - this.lastLowHpWarn > 14) {
@@ -140,7 +157,6 @@ export class BanterSystem {
       return;
     }
 
-    // Gentle recovery to baseline idle expressions
     if (this.phoebeEmote !== 0 && !this.phoebeBanter) this.setEmote('phoebe', 0);
     if (this.phrolovaEmote !== 0 && !this.phrolovaBanter) this.setEmote('phrolova', 0);
   }

@@ -1,4 +1,4 @@
-import type { EmoteIndex } from '../game/types';
+import { SLINGSHOT_MAX_CHARGE, type EmoteIndex } from '../game/types';
 
 export interface InputSnapshot {
   moveX: number;
@@ -6,6 +6,10 @@ export interface InputSnapshot {
   mouseScreenX: number;
   mouseScreenY: number;
   mouseDownLeft: boolean;
+  mouseDownRight: boolean;
+  slingshotChargeRatio: number; // 0..1 while holding RMB
+  slingshotReleased: boolean;
+  slingshotReleaseRatio: number; // 0..1 power upon release
   dashPressed: boolean;
   beatPressed: boolean;
   overdrivePressed: boolean;
@@ -14,14 +18,24 @@ export interface InputSnapshot {
 }
 
 /**
- * Keyboard & mouse input manager supporting PC-first controls plus
- * optional touch virtual stick hooks for future mobile adaptation.
+ * Keyboard & mouse input manager (v2.0):
+ * - WASD / Arrows: Phoebe movement (creates Lasso trajectory!)
+ * - Shift: Hat Slide Dash
+ * - Left Click Hold: Phrolova aimed baton ray
+ * - Right Click Hold & Release: Slingshot Charge & Launch (max 0.8s)
+ * - Space: Beat Parry / Execute Downbeat
+ * - Q / E: Duet Overdrive
+ * - 1..6: Overhead Emote Bubbles
  */
 export class InputManager {
   private keys = new Set<string>();
   private mouseScreenX = 0;
   private mouseScreenY = 0;
   private mouseDownLeft = false;
+  private mouseDownRight = false;
+  private rightHoldSec = 0;
+  private pendingSlingshotRelease = false;
+  private releasePowerRatio = 0;
   private pendingDash = false;
   private pendingBeat = false;
   private pendingOverdrive = false;
@@ -69,6 +83,9 @@ export class InputManager {
   private readonly onBlur = (): void => {
     this.keys.clear();
     this.mouseDownLeft = false;
+    this.mouseDownRight = false;
+    this.rightHoldSec = 0;
+    this.pendingSlingshotRelease = false;
   };
 
   private readonly onMouseMove = (e: MouseEvent): void => {
@@ -86,13 +103,21 @@ export class InputManager {
     if (e.button === 0) {
       this.mouseDownLeft = true;
     } else if (e.button === 2) {
-      this.pendingBeat = true;
+      this.mouseDownRight = true;
+      this.rightHoldSec = 0;
     }
   };
 
   private readonly onMouseUp = (e: MouseEvent): void => {
     if (e.button === 0) {
       this.mouseDownLeft = false;
+    } else if (e.button === 2) {
+      if (this.mouseDownRight) {
+        this.pendingSlingshotRelease = true;
+        this.releasePowerRatio = Math.max(0.28, Math.min(1, this.rightHoldSec / SLINGSHOT_MAX_CHARGE));
+      }
+      this.mouseDownRight = false;
+      this.rightHoldSec = 0;
     }
   };
 
@@ -154,13 +179,20 @@ export class InputManager {
     this.pendingOverdrive = false;
     this.pendingPause = false;
     this.pendingEmote = null;
+    this.pendingSlingshotRelease = false;
+    this.mouseDownRight = false;
+    this.rightHoldSec = 0;
   }
 
   getMouseScreenPos(): { x: number; y: number } {
     return { x: this.mouseScreenX, y: this.mouseScreenY };
   }
 
-  consume(): InputSnapshot {
+  consume(dt = 1 / 60): InputSnapshot {
+    if (this.mouseDownRight) {
+      this.rightHoldSec = Math.min(SLINGSHOT_MAX_CHARGE, this.rightHoldSec + dt);
+    }
+
     let mx = 0;
     let my = 0;
     if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) mx -= 1;
@@ -185,6 +217,12 @@ export class InputManager {
       mouseScreenX: this.mouseScreenX,
       mouseScreenY: this.mouseScreenY,
       mouseDownLeft: this.mouseDownLeft,
+      mouseDownRight: this.mouseDownRight,
+      slingshotChargeRatio: this.mouseDownRight
+        ? Math.min(1, this.rightHoldSec / SLINGSHOT_MAX_CHARGE)
+        : 0,
+      slingshotReleased: this.pendingSlingshotRelease,
+      slingshotReleaseRatio: this.releasePowerRatio,
       dashPressed: this.pendingDash,
       beatPressed: this.pendingBeat,
       overdrivePressed: this.pendingOverdrive,
@@ -197,6 +235,8 @@ export class InputManager {
     this.pendingOverdrive = false;
     this.pendingPause = false;
     this.pendingEmote = null;
+    this.pendingSlingshotRelease = false;
+    this.releasePowerRatio = 0;
 
     return snap;
   }

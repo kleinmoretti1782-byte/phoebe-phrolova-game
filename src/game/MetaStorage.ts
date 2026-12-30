@@ -1,3 +1,4 @@
+import { compareStyleRank } from './StyleSystem';
 import type { GameSettings, MetaSave, MetaUpgrades, RunSummary } from './types';
 
 const SAVE_KEY = 'phoebe_phrolova_meta_v1';
@@ -29,7 +30,7 @@ export const META_UPGRADE_DEFS: MetaUpgradeDef[] = [
     key: 'skewerRate',
     name: '烤炉火候升级',
     icon: '🍢',
-    desc: '提升烤串与野餐篮额外刷新率',
+    desc: '提升补给箱与抢点奖励额外产出率',
     perRank: '+15% 掉率 / 级',
     maxRank: 5,
     baseCost: 30,
@@ -39,7 +40,7 @@ export const META_UPGRADE_DEFS: MetaUpgradeDef[] = [
     key: 'beatBonus',
     name: '校音叉共鸣',
     icon: '🎵',
-    desc: '永久放宽踩拍 Perfect/Good 判定窗口',
+    desc: '永久放宽节拍弹反 Perfect/Good 判定窗口',
     perRank: '+15ms 容错 / 级',
     maxRank: 4,
     baseCost: 35,
@@ -59,7 +60,7 @@ export const META_UPGRADE_DEFS: MetaUpgradeDef[] = [
     key: 'moveSpeed',
     name: '轻便小皮靴',
     icon: '👟',
-    desc: '菲比移速与滑铲灵敏度小幅提升',
+    desc: '菲比移速与画圈灵活性提升',
     perRank: '+5% 移速 / 级',
     maxRank: 4,
     baseCost: 30,
@@ -69,7 +70,7 @@ export const META_UPGRADE_DEFS: MetaUpgradeDef[] = [
     key: 'critPower',
     name: '红花润色笔',
     icon: '🌺',
-    desc: '全队暴击伤害与彼岸花爆发增强',
+    desc: '全队暴击、弹反与画圈绞杀爆发增强',
     perRank: '+12% 暴伤 / 级',
     maxRank: 4,
     baseCost: 40,
@@ -79,11 +80,13 @@ export const META_UPGRADE_DEFS: MetaUpgradeDef[] = [
 
 export function defaultMetaSave(): MetaSave {
   return {
-    tickets: 60, // Friendly starter tickets so players can try rerolls/upgrades right away!
+    tickets: 60,
     totalRuns: 0,
     totalKills: 0,
     bestSurvivalSec: 0,
     bestPerfectRate: 0,
+    bestStyleRank: 'D',
+    despairClears: 0,
     upgrades: {
       maxHp: 0,
       skewerRate: 0,
@@ -97,18 +100,8 @@ export function defaultMetaSave(): MetaSave {
     unlockedRelics: [],
     defeatedBosses: [],
     unlockedEmotes: [
-      'phoebe_0',
-      'phoebe_1',
-      'phoebe_2',
-      'phoebe_3',
-      'phoebe_4',
-      'phoebe_5',
-      'phrolova_0',
-      'phrolova_1',
-      'phrolova_2',
-      'phrolova_3',
-      'phrolova_4',
-      'phrolova_5',
+      'phoebe_0', 'phoebe_1', 'phoebe_2', 'phoebe_3', 'phoebe_4', 'phoebe_5',
+      'phrolova_0', 'phrolova_1', 'phrolova_2', 'phrolova_3', 'phrolova_4', 'phrolova_5',
     ],
     highScores: [],
   };
@@ -135,6 +128,8 @@ export function loadMetaSave(): MetaSave {
     return {
       ...base,
       ...parsed,
+      bestStyleRank: parsed.bestStyleRank ?? 'D',
+      despairClears: parsed.despairClears ?? 0,
       upgrades: { ...base.upgrades, ...(parsed.upgrades ?? {}) },
       unlockedWeapons: Array.isArray(parsed.unlockedWeapons)
         ? Array.from(new Set([...base.unlockedWeapons, ...parsed.unlockedWeapons]))
@@ -181,6 +176,10 @@ export function getUpgradeCost(def: MetaUpgradeDef, currentRank: number): number
 }
 
 export function applyRunToMeta(save: MetaSave, summary: RunSummary): MetaSave {
+  const nextBestRank =
+    compareStyleRank(summary.bestStyleRank, save.bestStyleRank) > 0
+      ? summary.bestStyleRank
+      : save.bestStyleRank;
   const next: MetaSave = {
     ...save,
     tickets: save.tickets + summary.ticketsEarned,
@@ -188,6 +187,8 @@ export function applyRunToMeta(save: MetaSave, summary: RunSummary): MetaSave {
     totalKills: save.totalKills + summary.kills,
     bestSurvivalSec: Math.max(save.bestSurvivalSec, summary.survivalSec),
     bestPerfectRate: Math.max(save.bestPerfectRate, summary.perfectRate),
+    bestStyleRank: nextBestRank,
+    despairClears: save.despairClears + (summary.despairEmblem ? 1 : 0),
     unlockedWeapons: Array.from(
       new Set([...save.unlockedWeapons, ...summary.weapons.map((w) => w.id)])
     ),
@@ -203,6 +204,8 @@ export function applyRunToMeta(save: MetaSave, summary: RunSummary): MetaSave {
         perfectRate: summary.perfectRate,
         date: new Date().toLocaleDateString('zh-CN'),
         victory: summary.victory,
+        difficulty: summary.difficulty,
+        styleRank: summary.bestStyleRank,
       },
       ...save.highScores,
     ]

@@ -3,7 +3,7 @@ import type { LoadedAssets } from './engine/AssetLoader';
 import { getDailySeed } from './engine/SeededRNG';
 import { GameEngine } from './game/GameEngine';
 import { META_UPGRADE_DEFS, getUpgradeCost, loadMetaSave, loadSettings, saveMetaSave } from './game/MetaStorage';
-import type { EmoteIndex, GameMode, GameSettings, HudSnapshot, MetaSave, MetaUpgrades } from './game/types';
+import type { BiomeStage, DifficultyId, EmoteIndex, GameMode, GameSettings, HudSnapshot, MetaSave, MetaUpgrades } from './game/types';
 import { EmoteGalleryModal } from './ui/EmoteGalleryModal';
 import { GameHUD } from './ui/GameHUD';
 import { GameOverModal } from './ui/GameOverModal';
@@ -22,9 +22,12 @@ export function App(): React.ReactElement {
     const p = new URLSearchParams(window.location.search);
     const seed = (p.get('seed') ?? '').trim().toUpperCase();
     const isChallenge = p.get('mode') === 'challenge' && Boolean(seed);
+    const st = Number(p.get('stage') ?? '1');
+    const initialStage: BiomeStage = st === 2 ? 2 : st === 3 ? 3 : 1;
     return {
       initialSeed: seed || getDailySeed(),
       isChallenge,
+      initialStage,
     };
   }, []);
 
@@ -38,9 +41,8 @@ export function App(): React.ReactElement {
   const [showSettings, setShowSettings] = useState(false);
   const [showPoster, setShowPoster] = useState(false);
   const [lastSeedUsed, setLastSeedUsed] = useState(urlParams.initialSeed);
-  const [lastModeUsed, setLastModeUsed] = useState<GameMode>(
-    urlParams.isChallenge ? 'challenge' : 'standard'
-  );
+  const [lastModeUsed, setLastModeUsed] = useState<GameMode>(urlParams.isChallenge ? 'challenge' : 'standard');
+  const [lastDifficulty, setLastDifficulty] = useState<DifficultyId>('inferno');
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -49,9 +51,7 @@ export function App(): React.ReactElement {
       canvas,
       (snap) => {
         setHud(snap);
-        if (engineRef.current) {
-          setMetaSave(engineRef.current.metaSave);
-        }
+        if (engineRef.current) setMetaSave(engineRef.current.metaSave);
       },
       (loaded) => setAssets(loaded)
     );
@@ -64,14 +64,15 @@ export function App(): React.ReactElement {
     };
   }, []);
 
-  const handleStart = (seed: string, mode: GameMode, isDaily: boolean) => {
+  const handleStart = (seed: string, mode: GameMode, isDaily: boolean, difficulty: DifficultyId) => {
     const clean = seed.trim().toUpperCase() || getDailySeed();
     setLastSeedUsed(clean);
     setLastModeUsed(mode);
+    setLastDifficulty(difficulty);
     setShowShop(false);
     setShowGallery(false);
     setShowPoster(false);
-    engineRef.current?.startRun(clean, mode, isDaily);
+    engineRef.current?.startRun(clean, mode, isDaily, difficulty, urlParams.initialStage);
   };
 
   const handleUpdateSettings = (next: GameSettings) => {
@@ -99,11 +100,9 @@ export function App(): React.ReactElement {
   const phase = hud?.phase ?? 'menu';
 
   return (
-    <div className="relative h-screen w-screen overflow-hidden bg-[#a8d585] font-storybook text-ink">
-      {/* Independent 60fps HTML5 Canvas 2D Game World */}
+    <div className="relative h-screen w-screen overflow-hidden bg-[#a6d482] font-storybook text-ink">
       <canvas ref={canvasRef} className="block h-full w-full cursor-crosshair" />
 
-      {/* Main Menu */}
       {phase === 'menu' && (
         <MainMenu
           initialSeed={urlParams.initialSeed}
@@ -111,6 +110,7 @@ export function App(): React.ReactElement {
           metaTickets={metaSave.tickets}
           bestSurvivalSec={metaSave.bestSurvivalSec}
           totalRuns={metaSave.totalRuns}
+          despairClears={metaSave.despairClears}
           onStart={handleStart}
           onOpenShop={() => setShowShop(true)}
           onOpenGallery={() => setShowGallery(true)}
@@ -118,7 +118,6 @@ export function App(): React.ReactElement {
         />
       )}
 
-      {/* Active Gameplay HUD */}
       {hud && (phase === 'playing' || phase === 'paused' || phase === 'levelup') && (
         <GameHUD
           hud={hud}
@@ -130,7 +129,6 @@ export function App(): React.ReactElement {
         />
       )}
 
-      {/* Level Up 3-Choice Draft */}
       {hud && phase === 'levelup' && (
         <LevelUpModal
           level={hud.level}
@@ -143,55 +141,37 @@ export function App(): React.ReactElement {
         />
       )}
 
-      {/* Pause Modal */}
       {phase === 'paused' && (
         <PauseModal
           onResume={() => engineRef.current?.togglePause()}
-          onRestart={() => handleStart(lastSeedUsed, lastModeUsed, false)}
+          onRestart={() => handleStart(lastSeedUsed, lastModeUsed, false, lastDifficulty)}
           onOpenSettings={() => setShowSettings(true)}
           onMenu={() => engineRef.current?.returnToMenu()}
         />
       )}
 
-      {/* Victory / Game Over Modal */}
       {hud && hud.summary && (phase === 'victory' || phase === 'gameover') && (
         <GameOverModal
           summary={hud.summary}
           onOpenPoster={() => setShowPoster(true)}
           onContinueEndless={() => engineRef.current?.continueEndless()}
-          onRestart={() => handleStart(lastSeedUsed, lastModeUsed, false)}
+          onRestart={() => handleStart(lastSeedUsed, lastModeUsed, false, lastDifficulty)}
           onMenu={() => engineRef.current?.returnToMenu()}
         />
       )}
 
-      {/* Share Poster Generator Modal */}
       {showPoster && hud?.summary && (
-        <SharePosterModal
-          summary={hud.summary}
-          assets={assets}
-          onClose={() => setShowPoster(false)}
-        />
+        <SharePosterModal summary={hud.summary} assets={assets} onClose={() => setShowPoster(false)} />
       )}
 
-      {/* Meta Shop & Codex */}
       {showShop && (
-        <MetaShopModal
-          save={metaSave}
-          onBuyUpgrade={handleBuyMetaUpgrade}
-          onClose={() => setShowShop(false)}
-        />
+        <MetaShopModal save={metaSave} onBuyUpgrade={handleBuyMetaUpgrade} onClose={() => setShowShop(false)} />
       )}
 
-      {/* 12-Emote High-Res Gallery */}
       {showGallery && <EmoteGalleryModal onClose={() => setShowGallery(false)} />}
 
-      {/* Audio / Beat Calibration Settings */}
       {showSettings && (
-        <SettingsModal
-          settings={settings}
-          onChange={handleUpdateSettings}
-          onClose={() => setShowSettings(false)}
-        />
+        <SettingsModal settings={settings} onChange={handleUpdateSettings} onClose={() => setShowSettings(false)} />
       )}
     </div>
   );

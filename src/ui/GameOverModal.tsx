@@ -43,10 +43,17 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
     <div className="pointer-events-auto absolute inset-0 z-30 flex items-center justify-center bg-[#3b2820]/50 p-4 backdrop-blur-sm">
       <div className="storybook-panel picnic-stripe flex max-h-[92vh] w-full max-w-2xl flex-col gap-4 overflow-y-auto rounded-[32px] p-5 md:p-6 animate-pop-in">
         <div className="flex flex-col items-center text-center">
-          <div className={`rounded-full border-2 border-ink px-4 py-0.5 text-xs font-black ${summary.victory ? 'bg-[#fde047]' : 'bg-[#fecdd3] text-phrolova'}`}>
-            {summary.victory ? '✦ 大获全胜 · 演出圆满落幕！ ✦' : '中场翻车 · 烤串差点糊了！'}
+          <div className={`rounded-full border-2 border-ink px-4 py-0.5 text-xs font-black ${summary.despairEmblem ? 'bg-gradient-to-r from-[#fde047] via-[#fbbf24] to-[#fde047] text-ink shadow-md' : summary.victory ? 'bg-[#fde047]' : 'bg-[#fecdd3] text-phrolova'}`}>
+            {summary.despairEmblem
+              ? '👑 终末绝望 · 专属金色徽章授予！ 👑'
+              : summary.victory
+                ? '✦ 大获全胜 · 演出圆满落幕！ ✦'
+                : '中场翻车 · 烤串差点糊了！'}
           </div>
           <h2 className="mt-2 text-2xl font-black text-ink md:text-3xl">「{summary.title}」</h2>
+          <div className="mt-1 text-xs font-black text-phrolova">
+            最佳华丽度 {summary.bestStyleRank} · 画圈 {summary.lassoCount} · 弹反 {summary.parryCount} · 弹弓 {summary.slingshotHits} · 斩杀 {summary.executeCount}
+          </div>
         </div>
 
         {/* Emotes & Commentary */}
