@@ -1,0 +1,101 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    user-select: none;
+    -webkit-user-select: none;
+    touch-action: none;
+  }
+}
+
+/* Storybook warm-brown outline utility & crisp picnic cards */
+.storybook-panel {
+  background: linear-gradient(180deg, #fffcf4 0%, #f9eed9 100%);
+  border: 3px solid #4d362c;
+  box-shadow: 0 6px 0 #4d362c, 0 12px 28px rgba(77, 54, 44, 0.22);
+}
+
+.storybook-panel-sm {
+  background: linear-gradient(180deg, #fffcf4 0%, #f7ebd4 100%);
+  border: 2.5px solid #4d362c;
+  box-shadow: 0 4px 0 #4d362c, 0 6px 14px rgba(77, 54, 44, 0.16);
+}
+
+.storybook-btn {
+  border: 3px solid #4d362c;
+  box-shadow: 0 4px 0 #4d362c;
+  transition: transform 0.08s ease, box-shadow 0.08s ease, filter 0.12s ease;
+}
+
+.storybook-btn:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: 0 5px 0 #4d362c;
+  filter: brightness(1.03);
+}
+
+.storybook-btn:active:not(:disabled) {
+  transform: translateY(3px);
+  box-shadow: 0 1px 0 #4d362c;
+}
+
+.storybook-btn:disabled {
+  opacity: 0.52;
+  cursor: not-allowed;
+}
+
+.text-outline-cream {
+  text-shadow:
+    -2px -2px 0 #fff9ed,
+     2px -2px 0 #fff9ed,
+    -2px  2px 0 #fff9ed,
+     2px  2px 0 #fff9ed,
+     0px  3px 0 #4d362c;
+}
+
+.text-outline-ink {
+  text-shadow:
+    -1.5px -1.5px 0 #4d362c,
+     1.5px -1.5px 0 #4d362c,
+    -1.5px  1.5px 0 #4d362c,
+     1.5px  1.5px 0 #4d362c;
+}
+
+.picnic-stripe {
+  background-image:
+    linear-gradient(45deg, rgba(201, 67, 86, 0.06) 25%, transparent 25%),
+    linear-gradient(-45deg, rgba(201, 67, 86, 0.06) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, rgba(201, 67, 86, 0.06) 75%),
+    linear-gradient(-45deg, transparent 75%, rgba(201, 67, 86, 0.06) 75%);
+  background-size: 28px 28px;
+  background-position: 0 0, 0 14px, 14px -14px, -14px 0;
+}
+
+/* Nice thin scrollbar inside modals */
+.storybook-scroll::-webkit-scrollbar {
+  width: 8px;
+}
+.storybook-scroll::-webkit-scrollbar-track {
+  background: #f3e4c8;
+  border-radius: 99px;
+}
+.storybook-scroll::-webkit-scrollbar-thumb {
+  background: #c7a782;
+  border-radius: 99px;
+  border: 2px solid #f3e4c8;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-float-slow,
+  .animate-pulse-ring {
+    animation: none;
+  }
+}
