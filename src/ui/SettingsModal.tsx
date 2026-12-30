@@ -1,18 +1,40 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Volume2, VolumeX, X } from 'lucide-react';
-import type { GameSettings } from '../game/types';
+import { exportSaveCode, importSaveCode } from '../game/MetaStorage';
+import type { GameSettings, MetaSave } from '../game/types';
 
 interface SettingsModalProps {
   settings: GameSettings;
+  metaSave: MetaSave;
+  onImportSave: (next: MetaSave) => void;
   onChange: (next: GameSettings) => void;
   onClose: () => void;
 }
 
-export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onChange, onClose }) => {
+export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, metaSave, onImportSave, onChange, onClose }) => {
+  const [backupText, setBackupText] = useState('');
+  const [backupMsg, setBackupMsg] = useState('');
   const patch = (p: Partial<GameSettings>) => onChange({ ...settings, ...p });
 
+  const handleExport = () => {
+    const code = exportSaveCode(metaSave);
+    setBackupText(code);
+    void navigator.clipboard?.writeText(code);
+    setBackupMsg('✓ 已导出存档码并复制到剪贴板！');
+  };
+
+  const handleImport = () => {
+    const res = importSaveCode(backupText);
+    if (res.ok) {
+      onImportSave(res.save);
+      setBackupMsg('✓ 存档码导入成功并已生效！');
+    } else {
+      setBackupMsg(`⚠ ${res.error}`);
+    }
+  };
+
   return (
-    <div className="pointer-events-auto absolute inset-0 z-40 flex items-center justify-center bg-[#3b2820]/45 p-4 backdrop-blur-sm">
+    <div className="pointer-events-auto absolute inset-0 z-40 flex items-center justify-center bg-[#3b2820]/70 p-4">
       <div className="storybook-panel flex w-full max-w-md flex-col gap-4 rounded-[28px] p-6 animate-pop-in">
         <div className="flex items-center justify-between">
           <h2 className="text-xl font-black text-ink">设置与节拍校准</h2>
@@ -107,8 +129,35 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onChange
         </div>
 
         {/* Visual toggles */}
-        <div className="grid grid-cols-2 gap-2">
-          <label className="flex cursor-pointer items-center justify-between rounded-xl border-2 border-ink bg-white px-3 py-2 text-xs font-black">
+        <div className="rounded-2xl border-2 border-ink bg-white p-3">
+          <div className="mb-2 text-xs font-black text-ink">VFX 2.0 画质档位</div>
+          <div className="grid grid-cols-3 gap-1.5">
+            {(
+              [
+                { id: 'ultra', label: '极致光效', desc: '双通道辉光+色散' },
+                { id: 'standard', label: '标准', desc: '均衡光晕 60fps' },
+                { id: 'performance', label: '流畅省电', desc: '关闭离屏模糊' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => patch({ vfxQuality: opt.id })}
+                className={`rounded-xl border-2 px-2 py-1.5 text-center transition ${
+                  settings.vfxQuality === opt.id
+                    ? 'border-ink bg-[#fde047] font-black text-ink'
+                    : 'border-ink/30 bg-cream text-ink-soft hover:bg-[#fef9c3]'
+                }`}
+              >
+                <div className="text-[11px] font-black">{opt.label}</div>
+                <div className="text-[9px] font-bold">{opt.desc}</div>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-3 gap-2">
+          <label className="flex cursor-pointer items-center justify-between rounded-xl border-2 border-ink bg-white px-2.5 py-2 text-[11px] font-black">
             <span>伤害数字</span>
             <input
               type="checkbox"
@@ -117,8 +166,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onChange
               className="h-4 w-4 accent-[#6e9be8]"
             />
           </label>
-          <label className="flex cursor-pointer items-center justify-between rounded-xl border-2 border-ink bg-white px-3 py-2 text-xs font-black">
-            <span>震屏打击感</span>
+          <label className="flex cursor-pointer items-center justify-between rounded-xl border-2 border-ink bg-white px-2.5 py-2 text-[11px] font-black">
+            <span>震屏打击</span>
             <input
               type="checkbox"
               checked={settings.screenShake}
@@ -126,6 +175,33 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onChange
               className="h-4 w-4 accent-[#f59e0b]"
             />
           </label>
+          <label className="flex cursor-pointer items-center justify-between rounded-xl border-2 border-ink bg-white px-2.5 py-2 text-[11px] font-black">
+            <span>连招提示</span>
+            <input
+              type="checkbox"
+              checked={settings.showComboHints}
+              onChange={(e) => patch({ showComboHints: e.target.checked })}
+              className="h-4 w-4 accent-[#22c55e]"
+            />
+          </label>
+        </div>
+
+        {/* Save Backup Export / Import (Base64 + Deep Merge validated) */}
+        <div className="rounded-2xl border-2 border-ink bg-white p-3">
+          <div className="mb-1 flex items-center justify-between text-xs font-black">
+            <span>存档备份（Base64 导出 / 导入）</span>
+            <div className="flex gap-1.5">
+              <button type="button" onClick={handleExport} className="rounded-lg border border-ink bg-[#dbeafe] px-2 py-0.5 text-[10px]">导出</button>
+              <button type="button" onClick={handleImport} className="rounded-lg border border-ink bg-[#fde047] px-2 py-0.5 text-[10px]">导入</button>
+            </div>
+          </div>
+          <textarea
+            value={backupText}
+            onChange={(e) => setBackupText(e.target.value)}
+            placeholder="点「导出」生成存档码，或粘贴存档码后点「导入」"
+            className="h-12 w-full rounded-xl border border-ink/40 bg-cream p-1.5 font-mono text-[10px] outline-none"
+          />
+          {backupMsg && <div className="mt-1 text-[10px] font-black text-phrolova">{backupMsg}</div>}
         </div>
 
         <button

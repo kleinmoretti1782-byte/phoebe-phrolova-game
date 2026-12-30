@@ -112,6 +112,7 @@ export type ProjectileKind =
   | 'murmur_wave'
   | 'echo_bubble'
   | 'echo_sword'
+  | 'skewer_meteor'
   | 'enemy_bubble'
   | 'enemy_orb'
   | 'enemy_spike'
@@ -152,7 +153,8 @@ export type GroundZoneKind =
   | 'enemy_fire'
   | 'hecate_petal_bomb'
   | 'boss_red_circle'
-  | 'frost_sweep';
+  | 'frost_sweep'
+  | 'finale_vortex'; // Phrolova 8s black hole vortex!
 
 export interface GroundZone {
   id: number;
@@ -248,4 +250,27 @@ export interface Spotlight {
   radius: number;
   vx: number;
   vy: number;
+}
+
+export interface GrappleAnchor {
+  id: number;
+  x: number;
+  y: number;
+}
+
+export interface GrappleState {
+  targetX: number;
+  targetY: number;
+  isBossPlunge: boolean;
+  startX: number;
+  startY: number;
+  speed: number;
+}
+
+export interface LilyNode {
+  x: number;
+  y: number;
+  life: number;
+  maxLife: number;
+  tickCd: number;
 }

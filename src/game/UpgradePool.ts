@@ -10,6 +10,7 @@ export interface MetaphorDef {
   description: string;
   tradeoff?: string;
   flavor: string;
+  isMetamorphosis?: boolean;
 }
 
 /**
@@ -182,9 +183,144 @@ export const METAPHOR_DEFS: Record<UpgradeMetaphorId, MetaphorDef> = {
     description: '黄白双圈逆势回击判定窗口 +90ms，成功时回复 10% 协奏与 20% 祈愿！',
     flavor: '手感好到连续四声「铛铛铛铛」！',
   },
+  // === v3.1 Milestone 2: 6 Phoebe Golden Metamorphosis Cards ===
+  triple_prism: {
+    id: 'triple_prism',
+    name: '三重折射棱镜阵',
+    owner: 'phoebe',
+    icon: '🔺',
+    tag: '菲比蜕变 · 镜环网',
+    maxLevel: 2,
+    isMetamorphosis: true,
+    description: '【镜之环】上限 +2（可同时铺开 3 环），环外射击在多个环之间疯狂折射编织金色激光网！',
+    flavor: '“圣光几何学，启动！”',
+  },
+  roaming_sanctuary: {
+    id: 'roaming_sanctuary',
+    name: '巡游圣殿',
+    owner: 'phoebe',
+    icon: '🏛️',
+    tag: '菲比蜕变 · 移动阵',
+    maxLevel: 2,
+    isMetamorphosis: true,
+    description: '主【镜之环】化作随行圣殿紧跟菲比移动，并每 1.3s 对环内敌人降下圣光天罚柱！',
+    flavor: '走到哪，教堂的玫瑰彩窗就亮到哪。',
+  },
+  radiant_railgun: {
+    id: 'radiant_railgun',
+    name: '圣光轨道炮',
+    owner: 'phoebe',
+    icon: '🌠',
+    tag: '菲比蜕变 · 贯通束',
+    maxLevel: 2,
+    isMetamorphosis: true,
+    description: '【赦罪】下【重击·星辉】蜕变为贯穿全屏的超粗蓄力衍射光柱，无视掩体横扫直线上全部敌人！',
+    flavor: '谁规定牧师不能带主炮的？',
+  },
+  frazzle_detonation: {
+    id: 'frazzle_detonation',
+    name: '光噪核连锁',
+    owner: 'phoebe',
+    icon: '💥',
+    tag: '菲比蜕变 · 连环爆',
+    maxLevel: 2,
+    isMetamorphosis: true,
+    description: '带有【光噪效应】的敌人阵亡时引发金色核爆，造成范围高伤并向四周传染 4 层光噪！',
+    flavor: '一个倒下，整片亮晶晶。',
+  },
+  skewer_eucharist: {
+    id: 'skewer_eucharist',
+    name: '烤串圣餐',
+    owner: 'phoebe',
+    icon: '🍢',
+    tag: '菲比蜕变 · 整活砸',
+    maxLevel: 2,
+    isMetamorphosis: true,
+    description: '普攻有 28% 概率夹杂巨型燃烧圣光烤串砸落，击晕敌人并造成范围灼烧！',
+    flavor: '“趁热吃！这可是加了神圣孜然的！”',
+  },
+  strawhat_aegis: {
+    id: 'strawhat_aegis',
+    name: '大草帽绝对领域',
+    owner: 'phoebe',
+    icon: '👒',
+    tag: '菲比蜕变 · 免死盾',
+    maxLevel: 2,
+    isMetamorphosis: true,
+    description: '每 12 秒生成一次圣光草帽护盾，自动格挡一次伤害并反震眩晕周围 260px 全部敌人！',
+    flavor: '只要草帽还在，发型就不能乱！',
+  },
+  // === v3.1 Milestone 2: 6 Phrolova Golden Metamorphosis Cards ===
+  trio_hecate: {
+    id: 'trio_hecate',
+    name: '三重奏赫卡忒',
+    owner: 'phrolova',
+    icon: '👥',
+    tag: '弗洛洛蜕变 · 分身阵',
+    maxLevel: 2,
+    isMetamorphosis: true,
+    description: '【指挥状态】期间额外召唤 2 尊小型副赫卡忒分身伴飞左右，与本体同步齐射绯红斩击！',
+    flavor: '一人乐队？不，这是三重奏。',
+  },
+  lily_chain: {
+    id: 'lily_chain',
+    name: '彼岸雷链交响',
+    owner: 'phrolova',
+    icon: '⛓️',
+    tag: '弗洛洛蜕变 · 高压链',
+    maxLevel: 2,
+    isMetamorphosis: true,
+    description: '场上任意两朵绽放的彼岸花之间自动拉起高压绯红电链，持续切割触碰电链的所有敌人！',
+    flavor: '花与花之间的旋律带电。',
+  },
+  perpetual_tuner: {
+    id: 'perpetual_tuner',
+    name: '永动定音器',
+    owner: 'phrolova',
+    icon: '🎛️',
+    tag: '弗洛洛蜕变 · 速谱曲',
+    maxLevel: 2,
+    isMetamorphosis: true,
+    description: '每次【逆势回击】或【极限闪避】直接为弗洛洛填满 3 枚【乐声】并 +1 余响！',
+    flavor: '弹反即谱曲，闪避即起拍。',
+  },
+  finale_vortex: {
+    id: 'finale_vortex',
+    name: '终末指挥棒风暴',
+    owner: 'phrolova',
+    icon: '🌀',
+    tag: '弗洛洛蜕变 · 黑洞场',
+    maxLevel: 2,
+    isMetamorphosis: true,
+    description: '【谱曲终末】在原地留下持续 8 秒的黑洞漩涡，强力聚拢并持续湮灭灼烧周围敌群！',
+    flavor: '终幕谢礼：请全员向中心集合。',
+  },
+  deadpan_dread: {
+    id: 'deadpan_dread',
+    name: '死鱼眼威压',
+    owner: 'phrolova',
+    icon: '😑',
+    tag: '弗洛洛蜕变 · 控场光环',
+    maxLevel: 2,
+    isMetamorphosis: true,
+    description: '赫卡忒登场期间，全场所有非 Boss 敌人陷入恐惧颤抖，移动速度降低 50%！',
+    flavor: '被指挥家冷漠盯着的怪物连腿都软了。',
+  },
+  blood_encore: {
+    id: 'blood_encore',
+    name: '血幕狂欢',
+    owner: 'phrolova',
+    icon: '🩸',
+    tag: '弗洛洛蜕变 · 无限延',
+    maxLevel: 2,
+    isMetamorphosis: true,
+    description: '【指挥状态】期间每次击杀敌人延长大招 0.4 秒（单次开启最多延长 +12 秒）！',
+    flavor: '只要演出不停，幕布就不会落下。',
+  },
 };
 
 export const ALL_METAPHOR_IDS = Object.keys(METAPHOR_DEFS) as UpgradeMetaphorId[];
+export const METAMORPHOSIS_IDS = ALL_METAPHOR_IDS.filter((id) => METAPHOR_DEFS[id].isMetamorphosis);
 
 export const BOSS_ECHO_META: Record<'sentry_construct' | 'dragon_of_dirge' | 'nightmare_hecate', { name: string; subtitle: string; spawnSec: number }> = {
   sentry_construct: {

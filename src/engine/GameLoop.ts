@@ -38,6 +38,11 @@ export class GameLoop {
     this.rafId = requestAnimationFrame(tick);
   }
 
+  resetClock(): void {
+    this.lastTime = performance.now();
+    this.accumulator = 0;
+  }
+
   stop(): void {
     this.running = false;
     if (this.rafId !== null) {

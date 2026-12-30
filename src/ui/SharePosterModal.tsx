@@ -38,7 +38,7 @@ export const SharePosterModal: React.FC<SharePosterModalProps> = ({ summary, ass
   };
 
   return (
-    <div className="pointer-events-auto absolute inset-0 z-50 flex items-center justify-center bg-[#2e1f1a]/60 p-4 backdrop-blur-sm">
+    <div className="pointer-events-auto absolute inset-0 z-50 flex items-center justify-center bg-[#2e1f1a]/78 p-4">
       <div className="storybook-panel flex max-h-[92vh] w-full max-w-lg flex-col items-center gap-3 rounded-[28px] p-5 animate-pop-in">
         <div className="flex w-full items-center justify-between">
           <h2 className="text-lg font-black text-ink">战绩纪念海报（900×1200 高清 PNG）</h2>

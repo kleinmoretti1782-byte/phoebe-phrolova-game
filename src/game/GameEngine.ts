@@ -1,22 +1,28 @@
 import { loadGameAssets, type LoadedAssets } from '../engine/AssetLoader';
 import { AudioBeatEngine } from '../engine/AudioBeatEngine';
+import { CameraDirector } from '../engine/CameraDirector';
 import { GameLoop } from '../engine/GameLoop';
 import { InputManager } from '../engine/InputManager';
 import { ParticleSystem } from '../engine/ParticleSystem';
 import { SeededRNG, getDailySeed } from '../engine/SeededRNG';
 import { SpatialHash } from '../engine/SpatialHash';
 import { SpriteAnimator, type SpriteAnimState } from '../engine/SpriteAnimator';
+import { VFXEngine } from '../engine/VFXEngine';
 import { BANTER_LINES, BanterSystem, EMOTE_CATALOG } from './BanterSystem';
 import { DirectorSystem } from './DirectorSystem';
 import {
+  BAD_ROLL_ROASTS,
+  DOUBLE_CRIT_CHEERS,
   ECHO_DEFS,
   SONATA_DEFS,
   STAT_LABELS,
   computeSonataBonuses,
   createStarterEchoes,
+  fuseEchoesToNew,
   rollEchoInstance,
   smartAutoEquip,
   totalEchoCost,
+  tuneEchoInstance,
 } from './EchoSystem';
 import type {
   ArenaObstacle,
@@ -24,9 +30,12 @@ import type {
   EchoEnemyEntity,
   FissureVent,
   FloatingEchoDrop,
+  GrappleAnchor,
+  GrappleState,
   GroundZone,
   HecatePhantomEntity,
   LaserBeam,
+  LilyNode,
   MirrorRingEntity,
   OverheadEmoteBubble,
   PicnicPad,
@@ -35,7 +44,15 @@ import type {
   ShockwaveRing,
   Spotlight,
 } from './Entities';
+import { SKIN_DEFS, computeDataBank, evaluateNewAchievements } from './GachaDataBank';
 import { applyRunToMeta, loadMetaSave, loadSettings, recordDiscoveredEcho, saveMetaSave, saveSettings } from './MetaStorage';
+import {
+  ModeController,
+  TOWER_AFFIXES,
+  calcCrisisStars,
+  createHologramPresetEchoes,
+  type HologramConfig,
+} from './ModeController';
 import { Renderer } from './Renderer';
 import { StyleSystem } from './StyleSystem';
 import { TetherPhysics } from './TetherPhysics';
@@ -58,6 +75,8 @@ import {
   type CharacterId,
   type ConcertoSplash,
   type DifficultyId,
+  type DpsSample,
+  type EchoId,
   type EchoInstance,
   type EchoToast,
   type ElementType,
@@ -96,9 +115,12 @@ export class GameEngine {
   private readonly input = new InputManager();
   public readonly audio = new AudioBeatEngine();
   private readonly particles = new ParticleSystem(WORLD_W, WORLD_H);
+  private readonly vfx = new VFXEngine();
+  private readonly camera = new CameraDirector();
   private readonly enemyHash = new SpatialHash<EchoEnemyEntity>(112);
   private readonly queryBuf: EchoEnemyEntity[] = [];
   private readonly director = new DirectorSystem();
+  private readonly modeCtrl = new ModeController();
   private readonly tether = new TetherPhysics();
   private readonly banter = new BanterSystem();
   private readonly style = new StyleSystem();
@@ -137,7 +159,10 @@ export class GameEngine {
   private phoebeLibMaxCd = 16;
   private phoebeCombo = 0;
   private phoebeHeavyReady = false;
-  private mirrorRing: MirrorRingEntity | null = null;
+  private mirrorRings: MirrorRingEntity[] = [];
+  private phoebeGliding = false;
+  private phoebeStamina = 100;
+  private aegisCooldown = 0;
 
   // Phrolova Resonance Circuit
   private phrolovaNotes: PhrolovaNoteType[] = [];
@@ -148,6 +173,14 @@ export class GameEngine {
   private phrolovaSkillCd = 0;
   private phrolovaLibCd = 0;
   private hecatePhantom: HecatePhantomEntity | null = null;
+  private hecateExtendedSec = 0;
+  private lilyNodes: LilyNode[] = [];
+  private forceAllMetamorph = false;
+
+  // Arena Grapple (`T`)
+  private grappleAnchors: GrappleAnchor[] = [];
+  private grappleState: GrappleState | null = null;
+  private grappleCooldown = 0;
 
   // Shared WuWa Combat Systems
   private concerto = 0;
@@ -155,9 +188,20 @@ export class GameEngine {
   private partnerAutoCd = 0.8;
   private dodgeCounterTimer = 0;
   private timeFreezeTimer = 0;
-  private hitstopTimer = 0;
-  private shakeMag = 0;
+  private liberationSlowTimer = 0;
+  private deathShakeTimer = 0;
   private introAtkBuffTimer = 0; // Moonlit Clouds 5pc / Midnight Veil 5pc buff!
+  // Tutorial & Onboarding World-Space Prompts
+  private tutorialSteps: boolean[] = [false, false, false, false, false];
+  private tutorialGlideSec = 0;
+  private tutorialMirrorPlaced = false;
+  private tutorialHeavyDone = false;
+  private tutorialPhrolovaSwitched = false;
+  private tutorialAbsorbed = false;
+  private tutorialDummyId: number | null = null;
+  private tutorialCompleteTimer = 0;
+  private parryHintsShown = 0;
+  private seenParryEnemyIds = new Set<number>();
   private introAtkBuffMult = 1;
   private prismShieldTimer = 0;
   private hoartoiseArmorTimer = 0;
@@ -168,6 +212,26 @@ export class GameEngine {
   private echoSkillCd = 0;
   private echoSkillMaxCd = 8;
   private echoDrops: FloatingEchoDrop[] = [];
+  private tuners = 3;
+  private lastTuneFeedback: { id: number; kind: 'double_crit' | 'bad' | 'normal'; text: string } | null = null;
+  private tuneFeedbackId = 1;
+  private baseMaxHp = 145;
+
+  // Intermission Skewer Rest Station (2:00 / 4:00)
+  private intermissionActive = false;
+  private intermissionSec = 0;
+  private intermissionNextStage: BiomeStage = 2;
+  private forceGoldNextLevelUp = false;
+  // v3.1 Milestone 4: Arena bounds, bleed tick, Training DPS dummy
+  private arenaHalfW = 1290;
+  private arenaHalfH = 1290;
+  private bleedTickCd = 1.0;
+  private dummyId: number | null = null;
+  private dummyDmgLog: Array<{ t: number; dmg: number }> = [];
+  private dummyPeakDps = 0;
+  private dummyTotalDmg = 0;
+  private pendingDoorReward: 'tune' | 'metamorph' | 'skewer' | null = null;
+  private pickedMetamorphIds: UpgradeMetaphorId[] = [];
 
   // Arena & Entities
   private obstacles: ArenaObstacle[] = [];
@@ -207,7 +271,15 @@ export class GameEngine {
   private redMobsKilled = 0;
   private phoebeDamage = 0;
   private phrolovaDamage = 0;
+  private hecateDamage = 0;
   private echoDamage = 0;
+  private reactionDamage = 0;
+  private parryAttempts = 0;
+  private dpsSamples: DpsSample[] = [];
+  private dpsBucketDmg = 0;
+  private dpsSampleTimer = 0;
+  private peakDps = 0;
+  private pendingDpsMarker: 'lib' | 'boss' | undefined = undefined;
   private defeatedBosses: Array<'sentry_construct' | 'dragon_of_dirge' | 'nightmare_hecate'> = [];
   private metaphors = new Map<UpgradeMetaphorId, number>();
   private upgradeChoices: UpgradeChoice[] = [];
@@ -261,6 +333,7 @@ export class GameEngine {
     this.picnicPads = layout.picnicPads;
     this.fissures = layout.fissures;
     this.spotlights = layout.spotlights;
+    this.grappleAnchors = layout.grappleAnchors;
   }
 
   async init(): Promise<void> {
@@ -284,6 +357,11 @@ export class GameEngine {
 
   getLoadedAssets(): LoadedAssets | null { return this.assets; }
   getInput(): InputManager { return this.input; }
+  private getShakeDomTargets(): Array<HTMLElement | null> { return [this.canvas, this.canvas.parentElement]; }
+  public resetCamera(): void {
+    this.deathShakeTimer = 0;
+    this.camera.reset(this.getShakeDomTargets());
+  }
   updateSettings(next: GameSettings): void { this.settings = { ...next }; saveSettings(this.settings); this.audio.setSettings(this.settings); this.emitHud(); }
   setMetaSave(next: MetaSave): void { this.metaSave = next; saveMetaSave(next); this.emitHud(); }
 
@@ -295,20 +373,75 @@ export class GameEngine {
   private getPartner(): CharacterEntity { return this.leader === 'phoebe' ? this.phrolova : this.phoebe; }
   private getMetaphorLv(id: UpgradeMetaphorId): number { return this.metaphors.get(id) ?? 0; }
 
-  startRun(seed: string, mode: GameMode, difficulty: DifficultyId = 'inferno', initialStage: BiomeStage = 1): void {
+  startRun(
+    seed: string,
+    mode: GameMode,
+    difficulty: DifficultyId = 'inferno',
+    initialStage: BiomeStage = 1,
+    forceAllMetamorph = false,
+    debugFlags?: { richTune?: boolean; startInRest?: boolean; hologram?: HologramConfig }
+  ): void {
+    this.resetGameSession(seed, mode, difficulty, initialStage, forceAllMetamorph, debugFlags);
+  }
+
+  /**
+   * Centralized lifecycle reset for ALL 4 modes — strictly wipes enemies, projectiles,
+   * zones, particles, VFX, camera, crisis modifiers, training cheats, timers & dummy DPS.
+   */
+  public resetGameSession(
+    seed: string,
+    mode: GameMode,
+    difficulty: DifficultyId = 'inferno',
+    initialStage: BiomeStage = 1,
+    forceAllMetamorph = false,
+    debugFlags?: { richTune?: boolean; startInRest?: boolean; hologram?: HologramConfig }
+  ): void {
     this.audio.unlock();
+    this.audio.stop();
+    const rich = Boolean(debugFlags?.richTune || debugFlags?.startInRest);
+    this.forceAllMetamorph = forceAllMetamorph;
+    this.forceGoldNextLevelUp = false;
     this.currentSeed = seed.trim().toUpperCase() || getDailySeed();
     this.mode = mode;
-    this.difficulty = difficulty;
-    this.biomeStage = initialStage;
+    this.difficulty = mode === 'hologram_rush' ? 'hologram' : difficulty;
+    this.biomeStage = mode === 'hologram_rush' ? 3 : initialStage;
     this.isEndless = mode === 'endless';
     this.rng = new SeededRNG(this.currentSeed);
     this.director.reset();
+    this.modeCtrl.reset();
     this.tether.reset();
     this.banter.reset();
     this.style.reset();
     this.particles.clear();
+    this.vfx.clear();
+    this.deathShakeTimer = 0;
+    this.camera.reset(this.getShakeDomTargets());
     this.rebuildArena();
+
+    this.arenaHalfW = mode === 'tower' ? 680 : mode === 'tutorial' ? 580 : 1290;
+    this.arenaHalfH = mode === 'tower' ? 680 : mode === 'tutorial' ? 480 : 1290;
+    this.tutorialSteps = [false, false, false, false, false];
+    this.tutorialGlideSec = 0;
+    this.tutorialMirrorPlaced = false;
+    this.tutorialHeavyDone = false;
+    this.tutorialPhrolovaSwitched = false;
+    this.tutorialAbsorbed = false;
+    this.tutorialDummyId = null;
+    this.tutorialCompleteTimer = 0;
+    this.parryHintsShown = 0;
+    this.seenParryEnemyIds.clear();
+    this.bleedTickCd = 1.0;
+    this.dummyId = null;
+    this.dummyDmgLog = [];
+    this.dummyPeakDps = 0;
+    this.dummyTotalDmg = 0;
+    this.pendingDoorReward = null;
+    this.pickedMetamorphIds = [];
+
+    if (mode === 'hologram_rush' && debugFlags?.hologram) {
+      debugFlags.hologram.crisisIds.forEach((id) => this.modeCtrl.activeCrisis.add(id));
+      this.pickedMetamorphIds = [...debugFlags.hologram.metamorphIds];
+    }
 
     this.leader = 'phoebe';
     this.phoebe = this.makeHero('phoebe', WORLD_W / 2 - 48, WORLD_H / 2);
@@ -322,7 +455,14 @@ export class GameEngine {
     this.phoebeLibCd = 0;
     this.phoebeCombo = 0;
     this.phoebeHeavyReady = true;
-    this.mirrorRing = null;
+    this.mirrorRings = [];
+    this.phoebeGliding = false;
+    this.phoebeStamina = 100;
+    this.aegisCooldown = 0;
+    this.grappleState = null;
+    this.grappleCooldown = 0;
+    this.lilyNodes = [];
+    this.hecateExtendedSec = 0;
 
     this.phrolovaNotes = [];
     this.phrolovaAftersound = 0;
@@ -333,12 +473,22 @@ export class GameEngine {
     this.phrolovaLibCd = 0;
     this.hecatePhantom = null;
 
-    // Starter Echoes (Diurnus Knight 3C + Gulpuff 1C + Chest Mimic 1C = 5 COST)
-    this.echoInventory = createStarterEchoes();
+    // Starter Echoes + Data Bank Lv starter bonus tuners!
+    const db = computeDataBank(this.metaSave);
+    this.echoInventory = mode === 'hologram_rush' ? createHologramPresetEchoes() : createStarterEchoes(rich || mode === 'training');
     this.equippedEchoes = smartAutoEquip(this.echoInventory);
     this.echoSkillCd = 0;
     this.echoSkillMaxCd = ECHO_DEFS[this.equippedEchoes[0]?.id ?? 'diurnus_knight'].cooldown;
     this.echoDrops = [];
+    this.tuners = (rich || mode === 'training' ? 20 : 3) + db.starterBonusTuners + this.metaSave.bonusTuners;
+    if (!rich && mode !== 'training' && this.metaSave.bonusTuners > 0) {
+      this.metaSave = { ...this.metaSave, bonusTuners: 0 };
+      saveMetaSave(this.metaSave);
+    }
+    this.lastTuneFeedback = null;
+    this.intermissionActive = false;
+    this.intermissionSec = 0;
+    this.intermissionNextStage = 2;
 
     this.enemies = [];
     this.boss = null;
@@ -352,8 +502,8 @@ export class GameEngine {
     this.attackCd = 0;
     this.dodgeCounterTimer = 0;
     this.timeFreezeTimer = 0;
-    this.hitstopTimer = 0;
-    this.shakeMag = 0;
+    this.liberationSlowTimer = 0;
+    this.deathShakeTimer = 0;
     this.introAtkBuffTimer = 0;
     this.introAtkBuffMult = 1;
     this.prismShieldTimer = 0;
@@ -362,13 +512,15 @@ export class GameEngine {
     this.arenaRingRadius = 1480;
 
     this.timeSec = 0;
-    this.maxHp = 145 + this.metaSave.upgrades.maxHp * 18;
+    this.baseMaxHp = 145 + this.metaSave.upgrades.maxHp * 18;
+    this.maxHp = this.baseMaxHp;
     this.hp = this.maxHp;
+    this.syncMaxHpFromEchoes();
     this.xp = 0;
     this.xpNext = 52;
     this.level = 1;
     this.kills = 0;
-    this.runTickets = 0;
+    this.runTickets = rich ? 240 : 0;
     this.combo = 0;
     this.parryCount = 0;
     this.staggerCount = 0;
@@ -380,33 +532,73 @@ export class GameEngine {
     this.redMobsKilled = 0;
     this.phoebeDamage = 0;
     this.phrolovaDamage = 0;
+    this.hecateDamage = 0;
     this.echoDamage = 0;
+    this.reactionDamage = 0;
+    this.parryAttempts = 0;
+    this.dpsSamples = [];
+    this.dpsBucketDmg = 0;
+    this.dpsSampleTimer = 0;
+    this.peakDps = 0;
+    this.pendingDpsMarker = undefined;
     this.defeatedBosses = [];
     this.metaphors.clear();
+    for (const mid of this.pickedMetamorphIds) {
+      this.metaphors.set(mid, 1);
+    }
     this.upgradeChoices = [];
     this.lastJudgment = null;
     this.bossBanner = null;
-    this.biomeBanner = initialStage > 1 ? { stage: initialStage, ...BIOME_DEFS[initialStage], ttl: 3.2, maxTtl: 3.2 } : null;
+    this.biomeBanner = initialStage > 1 && mode !== 'hologram_rush' && mode !== 'tower' ? { stage: initialStage, ...BIOME_DEFS[initialStage], ttl: 3.2, maxTtl: 3.2 } : null;
     this.concertoSplash = null;
     this.echoToast = null;
     this.summary = null;
 
-    // Immediate exciting starter pack: 1 Diurnus Knight (parry ring!), 2 Gulpuff, 1 Mimic Chest, 1 Spectro Prism!
-    this.enemies.push(
-      this.director.createEchoEnemy('diurnus_knight', this.phoebe.x + 280, this.phoebe.y - 20, 0, difficulty, this.rng),
-      this.director.createEchoEnemy('gulpuff', this.phoebe.x - 290, this.phoebe.y - 70, 0, difficulty, this.rng),
-      this.director.createEchoEnemy('gulpuff', this.phoebe.x - 280, this.phoebe.y + 85, 0, difficulty, this.rng),
-      this.director.createEchoEnemy('chest_mimic', this.phoebe.x + 170, this.phoebe.y + 165, 0, difficulty, this.rng),
-      this.director.createEchoEnemy('prism', this.phoebe.x + 320, this.phoebe.y + 120, 0, difficulty, this.rng, { element: 'spectro' })
-    );
+    if (mode === 'hologram_rush') {
+      this.spawnBossRushWave(0);
+    } else if (mode === 'tower') {
+      this.startTowerFloor(1);
+    } else if (mode === 'training') {
+      this.summonOrResetDummy();
+    } else if (mode === 'tutorial') {
+      this.concerto = 100; // Allow immediate Tab concerto switch practice!
+      this.grappleAnchors = [
+        { id: this.nextEntityId++, x: WORLD_W / 2 + 270, y: WORLD_H / 2 - 190 },
+        { id: this.nextEntityId++, x: WORLD_W / 2 - 270, y: WORLD_H / 2 - 190 },
+        { id: this.nextEntityId++, x: WORLD_W / 2 + 280, y: WORLD_H / 2 + 190 },
+      ];
+      this.spawnTutorialDummy();
+    } else {
+      // Immediate exciting starter pack: 1 Diurnus Knight (parry ring!), 2 Gulpuff, 1 Mimic Chest, 1 Spectro Prism!
+      this.enemies.push(
+        this.director.createEchoEnemy('diurnus_knight', this.phoebe.x + 280, this.phoebe.y - 20, 0, difficulty, this.rng),
+        this.director.createEchoEnemy('gulpuff', this.phoebe.x - 290, this.phoebe.y - 70, 0, difficulty, this.rng),
+        this.director.createEchoEnemy('gulpuff', this.phoebe.x - 280, this.phoebe.y + 85, 0, difficulty, this.rng),
+        this.director.createEchoEnemy('chest_mimic', this.phoebe.x + 170, this.phoebe.y + 165, 0, difficulty, this.rng),
+        this.director.createEchoEnemy('prism', this.phoebe.x + 320, this.phoebe.y + 120, 0, difficulty, this.rng, { element: 'spectro' })
+      );
+    }
 
     this.camX = this.phoebe.x - this.viewW / 2;
     this.camY = this.phoebe.y - this.viewH / 2;
     this.phase = 'playing';
+    this.loop?.resetClock();
     this.input.clearPending();
-    this.audio.setIntensity(initialStage >= 3 ? 'boss' : 'calm');
+    this.audio.setIntensity(mode === 'hologram_rush' || initialStage >= 3 ? 'boss' : 'calm');
     this.audio.start();
-    this.banter.triggerPair(0, 0, { phoebe: '按 E 放镜之环，Tab 切弗洛洛！', phrolova: '黄白双圈重合时按 Space 逆势回击。' }, 4.0, 1.0);
+    if (debugFlags?.startInRest) {
+      this.enterIntermission(initialStage < 3 ? ((initialStage + 1) as BiomeStage) : 2);
+    } else if (mode === 'hologram_rush') {
+      this.banter.triggerPair(1, 2, { phoebe: '全息6三连 Boss 战开始！', phrolova: '看好黄白双圈，精确计时已启动！' }, 3.8, 1.0);
+    } else if (mode === 'tower') {
+      this.banter.triggerPair(0, 0, { phoebe: `逆境深塔第 1 层！`, phrolova: this.modeCtrl.towerAffix.desc }, 3.8, 1.0);
+    } else if (mode === 'training') {
+      this.banter.triggerPair(0, 0, { phoebe: '共鸣演练场开启！随便测技能！', phrolova: '点右侧「赫卡忒四连鞭特训」练弹反。' }, 4.2, 1.0);
+    } else if (mode === 'tutorial') {
+      this.banter.triggerPair(0, 0, { phoebe: '欢迎来到 60 秒零风险新手草坪！', phrolova: '跟着右上角 5 步清单实操一次就会了！' }, 4.5, 1.0);
+    } else {
+      this.banter.triggerPair(0, 0, { phoebe: '按 E 放镜之环，Tab 切弗洛洛！', phrolova: '黄白双圈重合时按 Space 逆势回击。' }, 4.0, 1.0);
+    }
     this.emitHud();
   }
 
@@ -421,20 +613,87 @@ export class GameEngine {
   }
 
   togglePause(): void {
-    if (this.phase === 'playing') { this.phase = 'paused'; this.audio.pause(); }
-    else if (this.phase === 'paused') { this.phase = 'playing'; this.audio.resume(); this.input.clearPending(); }
+    if (this.phase === 'playing') {
+      this.phase = 'paused';
+      this.camera.reset(this.getShakeDomTargets());
+      this.audio.pause();
+    } else if (this.phase === 'paused') {
+      this.phase = 'playing';
+      this.loop?.resetClock();
+      this.audio.resume();
+      this.input.clearPending();
+    }
     this.emitHud();
   }
 
   toggleLoadout(): void {
-    if (this.phase === 'playing') { this.phase = 'loadout'; this.audio.pause(); }
-    else if (this.phase === 'loadout') { this.phase = 'playing'; this.audio.resume(); this.input.clearPending(); }
+    if (this.phase === 'playing') {
+      this.phase = 'loadout';
+      this.camera.reset(this.getShakeDomTargets());
+      this.audio.pause();
+    } else if (this.phase === 'loadout') {
+      this.phase = 'playing';
+      this.loop?.resetClock();
+      this.audio.resume();
+      this.input.clearPending();
+    }
     this.emitHud();
+  }
+
+  public toggleGuide(): void {
+    if (this.phase === 'playing') {
+      this.phase = 'guide';
+      this.camera.reset(this.getShakeDomTargets());
+      this.audio.pause();
+    } else if (this.phase === 'guide') {
+      this.phase = 'playing';
+      this.loop?.resetClock();
+      this.audio.resume();
+      this.input.clearPending();
+    }
+    this.emitHud();
+  }
+
+  private spawnTutorialDummy(): void {
+    const d = this.director.createEchoEnemy('diurnus_knight', WORLD_W / 2 + 190, WORLD_H / 2 + 20, 0, 'casual', this.rng);
+    d.maxHp = 260;
+    d.hp = 260;
+    d.speed = 24;
+    d.damage = 0;
+    d.attackCd = 0.7;
+    d.maxVibration = 160;
+    d.vibration = 160;
+    this.tutorialDummyId = d.id;
+    this.enemies.push(d);
+  }
+
+  private completeTutorialStep(idx: number): void {
+    if (this.mode !== 'tutorial' || this.tutorialSteps[idx]) return;
+    this.tutorialSteps[idx] = true;
+    this.audio.playTutorialChime();
+    const active = this.getActiveLeader();
+    this.particles.burst(active.x, active.y - 26, 16, { colors: ['#22c55e', '#fde047', '#ffffff'], shape: 'star', speedMax: 230 });
+    this.pushJudgment(`✓ 教学步骤 ${idx + 1}/5 完成!`, '#4ade80');
+    if (this.tutorialSteps.every(Boolean) && this.tutorialCompleteTimer <= 0) {
+      this.tutorialCompleteTimer = 1.9;
+      this.audio.playJackpot();
+      this.metaSave = { ...this.metaSave, hasCompletedTutorial: true };
+      saveMetaSave(this.metaSave);
+      this.banter.triggerPair(1, 4, { phoebe: '全部学会啦！出发去大冒险！', phrolova: '勉强算你毕业了。' }, 3.2, 1.0);
+    }
+    this.emitHud();
+  }
+
+  public skipTutorial(): void {
+    this.metaSave = { ...this.metaSave, hasCompletedTutorial: true };
+    saveMetaSave(this.metaSave);
+    this.returnToMenu();
   }
 
   autoEquipOptimal(): void {
     this.equippedEchoes = smartAutoEquip(this.echoInventory);
     this.echoSkillMaxCd = ECHO_DEFS[this.equippedEchoes[0]?.id ?? 'diurnus_knight'].cooldown * Math.pow(0.78, this.getMetaphorLv('echo_overdrive'));
+    this.syncMaxHpFromEchoes();
     this.emitHud();
   }
 
@@ -450,7 +709,150 @@ export class GameEngine {
       this.equippedEchoes = [...this.equippedEchoes, target];
     }
     this.echoSkillMaxCd = ECHO_DEFS[this.equippedEchoes[0]?.id ?? 'diurnus_knight'].cooldown * Math.pow(0.78, this.getMetaphorLv('echo_overdrive'));
+    this.syncMaxHpFromEchoes();
     this.emitHud();
+  }
+
+  tuneEcho(uid: string): EchoInstance | null {
+    if (this.tuners <= 0) return null;
+    const idx = this.echoInventory.findIndex((e) => e.uid === uid);
+    if (idx < 0) return null;
+    const target = this.echoInventory[idx];
+    if (target.rarity !== 'gold' || (target.subStats && target.subStats.length >= 3)) return null;
+
+    this.tuners -= 1;
+    const res = tuneEchoInstance(target, this.rng);
+    this.echoInventory = this.echoInventory.map((e) => (e.uid === uid ? res.tuned : e));
+    this.equippedEchoes = this.equippedEchoes.map((e) => (e.uid === uid ? res.tuned : e));
+    this.syncMaxHpFromEchoes();
+
+    if (res.isDoubleCrit) {
+      this.metaSave = {
+        ...this.metaSave,
+        cumulativeStats: { ...this.metaSave.cumulativeStats, doubleCrits: this.metaSave.cumulativeStats.doubleCrits + 1 },
+      };
+      this.syncLiveAchievements();
+      const msg = this.rng.pick(DOUBLE_CRIT_CHEERS);
+      this.lastTuneFeedback = { id: this.tuneFeedbackId++, kind: 'double_crit', text: msg };
+      this.audio.playJackpot();
+      this.banter.setEmote('phoebe', 1, msg, 3.6, 0.8);
+      this.particles.burst(this.phoebe.x, this.phoebe.y - 24, 22, { colors: ['#fde047', '#f472b6', '#38bdf8', '#ffffff'], shape: 'star', speedMax: 260 });
+    } else if (res.isBadRoll) {
+      this.metaSave = {
+        ...this.metaSave,
+        cumulativeStats: { ...this.metaSave.cumulativeStats, badRolls: this.metaSave.cumulativeStats.badRolls + 1 },
+      };
+      this.syncLiveAchievements();
+      const msg = this.rng.pick(BAD_ROLL_ROASTS);
+      this.lastTuneFeedback = { id: this.tuneFeedbackId++, kind: 'bad', text: msg };
+      this.audio.playSadTrombone();
+      this.banter.setEmote('phrolova', 1, msg, 3.8, 0.8);
+    } else {
+      this.lastTuneFeedback = { id: this.tuneFeedbackId++, kind: 'normal', text: '调谐完成，3 条副词条已实时生效！' };
+      this.audio.playEchoAbsorb(false);
+    }
+    this.emitHud();
+    return res.tuned;
+  }
+
+  fuseEchoes(uids: string[]): EchoInstance | null {
+    // STRICT safeguard: refuse to fuse any currently equipped Echo or duplicates!
+    const unique = Array.from(new Set(uids));
+    if (unique.length !== 5) return null;
+    const eqSet = new Set(this.equippedEchoes.map((e) => e.uid));
+    if (unique.some((id) => eqSet.has(id))) return null;
+    if (!unique.every((id) => this.echoInventory.some((e) => e.uid === id))) return null;
+
+    this.echoInventory = this.echoInventory.filter((e) => !unique.includes(e.uid));
+    const created = fuseEchoesToNew(this.rng);
+    this.echoInventory.unshift(created);
+    this.metaSave = {
+      ...recordDiscoveredEcho(this.metaSave, created.id, created.shiny),
+      cumulativeStats: { ...this.metaSave.cumulativeStats, fusions: this.metaSave.cumulativeStats.fusions + 1 },
+    };
+    this.syncLiveAchievements();
+    this.audio.playFusion();
+    if (created.shiny) {
+      this.banter.triggerPair(1, 4, BANTER_LINES.absorbShiny[0], 3.2, 1.0);
+    }
+    this.emitHud();
+    return created;
+  }
+
+  enterIntermission(nextStage: BiomeStage): void {
+    this.intermissionActive = true;
+    this.intermissionSec = 18;
+    this.intermissionNextStage = nextStage;
+    this.enemies = [];
+    this.boss = null;
+    this.projectiles = this.projectiles.filter((p) => p.owner !== 'enemy');
+    this.groundZones = this.groundZones.filter((z) => z.owner === 'friendly');
+    this.grappleState = null;
+    this.phoebeGliding = false;
+    this.phoebe.x = WORLD_W / 2 - 58;
+    this.phoebe.y = WORLD_H / 2 + 52;
+    this.phrolova.x = WORLD_W / 2 + 58;
+    this.phrolova.y = WORLD_H / 2 + 52;
+    this.banter.triggerPair(0, 0, {
+      phoebe: '烤串摊开张！快按 C 调谐赌双暴！',
+      phrolova: '休整 18 秒，按 Space 可直接拉开下一幕。',
+    }, 4.5, 1.0);
+    this.emitHud();
+  }
+
+  skipIntermission(): void {
+    if (!this.intermissionActive) return;
+    this.intermissionActive = false;
+    this.intermissionSec = 0;
+    this.biomeStage = this.intermissionNextStage;
+    this.biomeBanner = { stage: this.biomeStage, ...BIOME_DEFS[this.biomeStage], ttl: 3.6, maxTtl: 3.6 };
+    this.audio.playBiomeShift(this.biomeStage);
+    if (this.biomeStage === 2) this.banter.triggerPair(1, 0, BANTER_LINES.biome2[0], 3.8, 1.2);
+    else if (this.biomeStage === 3) this.banter.triggerPair(1, 2, BANTER_LINES.biome3[0], 3.8, 1.2);
+    this.loop?.resetClock();
+    this.input.clearPending();
+    this.emitHud();
+  }
+
+  buyRestSkewer(): void {
+    if (!this.intermissionActive || this.runTickets < 25) return;
+    this.runTickets -= 25;
+    this.hp = Math.min(this.maxHp, Math.round(this.hp + this.maxHp * 0.55));
+    this.audio.playEchoAbsorb(false);
+    this.pushJudgment('🍢 香喷喷！恢复 55% 生命!', '#4ade80');
+    this.emitHud();
+  }
+
+  buyRestTuners(): void {
+    if (!this.intermissionActive || this.runTickets < 35) return;
+    this.runTickets -= 35;
+    this.tuners += 2;
+    this.audio.playEchoAbsorb(true);
+    this.pushJudgment('🔧 获得 +2 声骸调谐器!', '#fde047');
+    this.emitHud();
+  }
+
+  buyRestRelic(): void {
+    if (!this.intermissionActive || this.runTickets < 50) return;
+    this.runTickets -= 50;
+    this.forceGoldNextLevelUp = false;
+    this.openLevelUpChoices();
+  }
+
+  buyRestMetamorph(): void {
+    if (!this.intermissionActive || this.runTickets < 70) return;
+    this.runTickets -= 70;
+    this.forceGoldNextLevelUp = true;
+    this.openLevelUpChoices();
+  }
+
+  private syncMaxHpFromEchoes(): void {
+    const s = this.getEchoStats();
+    const prevMax = this.maxHp;
+    const nextMax = Math.max(50, this.baseMaxHp + s.bonusHp);
+    this.maxHp = nextMax;
+    if (nextMax > prevMax) this.hp += nextMax - prevMax;
+    this.hp = Math.min(this.hp, this.maxHp);
   }
 
   promoteMainEcho(uid: string): void {
@@ -462,14 +864,200 @@ export class GameEngine {
     this.emitHud();
   }
 
+  // === v3.1 Milestone 4 Mode Helpers ===
+
+  private spawnBossRushWave(idx: number): void {
+    this.modeCtrl.bossRushStage = idx;
+    this.modeCtrl.bossRushInterlude = 0;
+    const ids: Array<'sentry_construct' | 'dragon_of_dirge' | 'nightmare_hecate'> = [
+      'sentry_construct',
+      'dragon_of_dirge',
+      'nightmare_hecate',
+    ];
+    const bid = ids[idx];
+    const cx = WORLD_W / 2;
+    const cy = WORLD_H / 2 - 220;
+    const boss = this.director.createEchoEnemy(bid, cx, cy, idx * 140, 'hologram', this.rng, { isBoss: true });
+    if (this.modeCtrl.hasCrisis('boss_hp_up')) { boss.maxHp = Math.round(boss.maxHp * 1.6); boss.hp = boss.maxHp; }
+    if (this.modeCtrl.hasCrisis('boss_aggro_up')) boss.speed *= 1.35;
+    if (this.modeCtrl.hasCrisis('boss_vib_up')) { boss.maxVibration = Math.round(boss.maxVibration * 1.5); boss.vibration = boss.maxVibration; }
+    if (this.modeCtrl.hasCrisis('boss_phase2_start') && bid === 'nightmare_hecate') {
+      boss.phase = 2;
+      boss.comboStep = 4;
+      boss.attackCd = 0.7;
+    }
+    this.boss = boss;
+    const meta = BOSS_ECHO_META[bid];
+    this.bossBanner = { bossId: bid, name: `全息6 · ${meta.name}`, subtitle: `连战 ${idx + 1}/3 · ${calcCrisisStars(Array.from(this.modeCtrl.activeCrisis))}★`, ttl: 3.4, maxTtl: 3.4 };
+    if (this.modeCtrl.hasCrisis('red_cuddle_ally')) {
+      this.enemies.push(this.director.createEchoEnemy('cuddle_wuddle', cx + 260, cy + 80, idx * 90, 'hologram', this.rng, { isRed120: true }));
+    }
+    if (bid === 'nightmare_hecate') {
+      this.arenaRingActive = true;
+      this.arenaRingRadius = 1120;
+    }
+  }
+
+  private startTowerFloor(floor: number): void {
+    this.modeCtrl.towerFloor = floor;
+    this.modeCtrl.towerFloorTimeSec = 0;
+    this.modeCtrl.towerChoosingDoor = false;
+    this.modeCtrl.towerAffix = TOWER_AFFIXES[(floor + Math.floor(this.rng.next() * TOWER_AFFIXES.length)) % TOWER_AFFIXES.length];
+    this.enemies = [];
+    this.boss = null;
+    this.projectiles = [];
+    this.groundZones = [];
+    this.biomeStage = ((floor - 1) % 3 + 1) as BiomeStage;
+    const cx = WORLD_W / 2;
+    const cy = WORLD_H / 2;
+    const hpBoost = this.modeCtrl.towerAffix.id === 'havoc_tank' ? 1.25 : 1.0;
+    const spdBoost = this.modeCtrl.towerAffix.id === 'spectro_haste' ? 1.3 : 1.0;
+
+    if (floor % 3 === 0) {
+      const cycle: Array<'sentry_construct' | 'dragon_of_dirge' | 'nightmare_hecate'> = ['sentry_construct', 'dragon_of_dirge', 'nightmare_hecate'];
+      const bid = cycle[(floor / 3 - 1) % 3];
+      const b = this.director.createEchoEnemy(bid, cx, cy - 220, floor * 45, this.difficulty, this.rng, { isBoss: true });
+      b.maxHp = Math.round(b.maxHp * (1 + floor * 0.14) * hpBoost); b.hp = b.maxHp;
+      b.speed *= spdBoost;
+      this.boss = b;
+      this.pushJudgment(`深塔第 ${floor} 层 · Boss 房: ${BOSS_ECHO_META[bid].name}`, '#ff2a55');
+    } else {
+      const count = 4 + Math.min(8, Math.floor(floor * 1.1));
+      const pool: EchoId[] = ['gulpuff', 'prism', 'hoartoise', 'cuddle_wuddle', 'diurnus_knight'];
+      for (let i = 0; i < count; i++) {
+        const ang = (i / count) * Math.PI * 2;
+        const r = 240 + (i % 2) * 140;
+        const eid = pool[(floor + i) % pool.length];
+        const mob = this.director.createEchoEnemy(eid, cx + Math.cos(ang) * r, cy + Math.sin(ang) * r, floor * 30, this.difficulty, this.rng);
+        mob.maxHp = Math.round(mob.maxHp * hpBoost); mob.hp = mob.maxHp;
+        mob.speed *= spdBoost;
+        this.enemies.push(mob);
+      }
+      this.pushJudgment(`深塔第 ${floor} 层 · ${this.modeCtrl.towerAffix.name}`, '#fde047');
+    }
+    this.emitHud();
+  }
+
+  public chooseTowerDoor(door: 'tune' | 'metamorph' | 'skewer'): void {
+    if (this.mode !== 'tower' || !this.modeCtrl.towerChoosingDoor) return;
+    this.modeCtrl.towerChoosingDoor = false;
+    this.pendingDoorReward = door;
+    if (door === 'tune') {
+      this.tuners += 2;
+      this.echoInventory.unshift(rollEchoInstance('diurnus_knight', this.rng, { forceGold: true }));
+      this.pushJudgment('获得 🔧2 调谐器 & 金色声骸!', '#fde047');
+      this.startTowerFloor(this.modeCtrl.towerFloor + 1);
+    } else if (door === 'skewer') {
+      this.hp = Math.min(this.maxHp, Math.round(this.hp + this.maxHp * 0.55));
+      this.forceGoldNextLevelUp = false;
+      this.openLevelUpChoices();
+    } else {
+      this.forceGoldNextLevelUp = true;
+      this.openLevelUpChoices();
+    }
+    this.emitHud();
+  }
+
+  // Training Arena controls
+  public toggleTrainingFlag(key: 'infiniteHp' | 'infiniteEnergy' | 'fullConcerto' | 'zeroEchoCd'): void {
+    if (this.mode !== 'training') return;
+    this.modeCtrl.trainingFlags[key] = !this.modeCtrl.trainingFlags[key];
+    this.emitHud();
+  }
+
+  public summonOrResetDummy(): void {
+    if (this.mode !== 'training') return;
+    this.dummyDmgLog = [];
+    this.dummyPeakDps = 0;
+    this.dummyTotalDmg = 0;
+    if (this.dummyId !== null) {
+      this.enemies = this.enemies.filter((e) => e.id !== this.dummyId);
+    }
+    const d = this.director.createEchoEnemy('cuddle_wuddle', WORLD_W / 2 + 200, WORLD_H / 2, 0, 'casual', this.rng);
+    d.maxHp = 9999999;
+    d.hp = 9999999;
+    d.speed = 0;
+    d.damage = 0;
+    d.attackCd = 999999;
+    this.dummyId = d.id;
+    this.enemies.push(d);
+    this.pushJudgment('不死测试木桩已就位!', '#fde047');
+    this.emitHud();
+  }
+
+  public spawnTrainingEcho(id: EchoId): void {
+    if (this.mode !== 'training') return;
+    const active = this.getActiveLeader();
+    const isBoss = id === 'sentry_construct' || id === 'dragon_of_dirge' || id === 'nightmare_hecate';
+    const e = this.director.createEchoEnemy(id, active.x + 260, active.y - 20, 60, 'inferno', this.rng, { isBoss });
+    if (isBoss) { this.boss = e; this.modeCtrl.hecateDrillActive = false; }
+    else this.enemies.push(e);
+    this.pushJudgment(`已召唤 ${ECHO_DEFS[id].name}`, ECHO_DEFS[id].accent);
+    this.emitHud();
+  }
+
+  public startHecateDrill(): void {
+    if (this.mode !== 'training') return;
+    this.enemies = this.enemies.filter((e) => e.id === this.dummyId);
+    this.projectiles = [];
+    this.groundZones = [];
+    const active = this.getActiveLeader();
+    const b = this.director.createEchoEnemy('nightmare_hecate', active.x + 170, active.y, 120, 'inferno', this.rng, { isBoss: true });
+    b.maxHp = 9999999;
+    b.hp = 9999999;
+    b.phase = 2;
+    b.comboStep = 4;
+    b.attackCd = 0.65;
+    b.damage = 5;
+    this.boss = b;
+    this.modeCtrl.hecateDrillActive = true;
+    this.modeCtrl.drillParryStreak = 0;
+    this.pushJudgment('赫卡忒四连鞭弹反特训开始！按 Space！', '#ff2a55');
+    this.emitHud();
+  }
+
+  public clearTrainingArena(): void {
+    if (this.mode !== 'training') return;
+    this.enemies = [];
+    this.boss = null;
+    this.projectiles = [];
+    this.groundZones = [];
+    this.dummyId = null;
+    this.modeCtrl.hecateDrillActive = false;
+    this.modeCtrl.drillParryStreak = 0;
+    this.dummyDmgLog = [];
+    this.dummyPeakDps = 0;
+    this.dummyTotalDmg = 0;
+    this.pushJudgment('场地已清空', '#cbd5e1');
+    this.emitHud();
+  }
+
   returnToMenu(): void {
     this.phase = 'menu';
     this.audio.stop();
+    this.modeCtrl.reset();
     this.enemies = [];
     this.boss = null;
     this.echoDrops = [];
-    this.mirrorRing = null;
+    this.mirrorRings = [];
     this.hecatePhantom = null;
+    this.grappleState = null;
+    this.lilyNodes = [];
+    this.projectiles = [];
+    this.groundZones = [];
+    this.particles.clear();
+    this.vfx.clear();
+    this.deathShakeTimer = 0;
+    this.camera.reset(this.getShakeDomTargets());
+    this.phoebeGliding = false;
+    this.intermissionActive = false;
+    this.arenaHalfW = 1290;
+    this.arenaHalfH = 1290;
+    this.dummyId = null;
+    this.tutorialDummyId = null;
+    this.tutorialSteps = [false, false, false, false, false];
+    this.tutorialCompleteTimer = 0;
+    this.pendingDoorReward = null;
     this.biomeStage = 1;
     this.phoebe = this.makeHero('phoebe', WORLD_W / 2 - 48, WORLD_H / 2);
     this.phrolova = this.makeHero('phrolova', WORLD_W / 2 + 56, WORLD_H / 2 + 12);
@@ -478,14 +1066,62 @@ export class GameEngine {
     this.emitHud();
   }
 
-  private getEchoStats(): { critRate: number; critDmg: number; spectroDmg: number; havocDmg: number; energyRegen: number } {
-    const s = { critRate: 0.14, critDmg: 1.65 + this.metaSave.upgrades.critPower * 0.12, spectroDmg: 1.0, havocDmg: 1.0, energyRegen: 1.0 };
+  private getWeaponRefine(char: CharacterId, wid: string): number {
+    if (this.metaSave.equippedWeapons[char] !== wid) return 0;
+    return this.metaSave.weapons[wid as keyof typeof this.metaSave.weapons] ?? 0;
+  }
+
+  private syncLiveAchievements(): void {
+    const newly = evaluateNewAchievements(this.metaSave);
+    if (newly.length > 0) {
+      this.metaSave = {
+        ...this.metaSave,
+        unlockedAchievements: Array.from(new Set([...this.metaSave.unlockedAchievements, ...newly])),
+      };
+      saveMetaSave(this.metaSave);
+    } else {
+      saveMetaSave(this.metaSave);
+    }
+  }
+
+  private getEchoStats(): {
+    critRate: number;
+    critDmg: number;
+    spectroDmg: number;
+    havocDmg: number;
+    energyRegen: number;
+    atkPct: number;
+    flatDef: number;
+    bonusHp: number;
+  } {
+    const s = {
+      critRate: 0.14,
+      critDmg: 1.65 + this.metaSave.upgrades.critPower * 0.12,
+      spectroDmg: 1.0,
+      havocDmg: 1.0,
+      energyRegen: 1.0,
+      atkPct: 0,
+      flatDef: 0,
+      bonusHp: 0,
+    };
     for (const e of this.equippedEchoes) {
       if (e.mainStat === 'critRate') s.critRate += e.mainVal / 100;
       else if (e.mainStat === 'critDmg') s.critDmg += e.mainVal / 100;
       else if (e.mainStat === 'spectroDmg') s.spectroDmg += e.mainVal / 100;
       else if (e.mainStat === 'havocDmg') s.havocDmg += e.mainVal / 100;
       else s.energyRegen += e.mainVal / 100;
+      if (e.subStats) {
+        for (const sub of e.subStats) {
+          if (sub.kind === 'critRate') s.critRate += sub.val / 100;
+          else if (sub.kind === 'critDmg') s.critDmg += sub.val / 100;
+          else if (sub.kind === 'spectroDmg') s.spectroDmg += sub.val / 100;
+          else if (sub.kind === 'havocDmg') s.havocDmg += sub.val / 100;
+          else if (sub.kind === 'energyRegen') s.energyRegen += sub.val / 100;
+          else if (sub.kind === 'atkPct') s.atkPct += sub.val / 100;
+          else if (sub.kind === 'flatDef') s.flatDef += sub.val;
+          else if (sub.kind === 'flatHp') s.bonusHp += Math.round(sub.val * 0.08);
+        }
+      }
     }
     const sonatas = computeSonataBonuses(this.equippedEchoes);
     const er = sonatas.find((x) => x.id === 'eternal_radiance');
@@ -496,6 +1132,19 @@ export class GameEngine {
     if (mv?.twoPc) s.havocDmg += 0.2;
     if (mc?.twoPc) s.energyRegen += 0.25;
     if (this.inSpotlight) s.critRate += 0.5;
+    if (this.mode === 'tower' && this.modeCtrl.towerAffix.id === 'crit_no_heal') s.critRate += 0.2;
+    if (this.mode === 'tower' && this.modeCtrl.towerAffix.id === 'regen_surge') s.energyRegen += 0.4;
+    // Weapon passive stat bonuses (R1 -> R5 live scaling!)
+    const lumR = this.getWeaponRefine('phoebe', 'luminous_hymn');
+    if (lumR > 0) s.spectroDmg += 0.14 + lumR * 0.08;
+    const skwR = this.getWeaponRefine('phoebe', 'radiant_bbq_skewer');
+    if (skwR > 0) s.critRate += 0.07 + skwR * 0.03;
+    const dwnR = this.getWeaponRefine('phoebe', 'oceans_gift');
+    if (dwnR > 0) s.energyRegen += 0.13 + dwnR * 0.05;
+    const batR = this.getWeaponRefine('phrolova', 'lethean_elegy');
+    if (batR > 0) s.critDmg += 0.19 + batR * 0.09;
+    const stxR = this.getWeaponRefine('phrolova', 'stringmaster');
+    if (stxR > 0) s.havocDmg += 0.125 + stxR * 0.075;
     s.critRate = Math.min(0.95, s.critRate + this.style.getTier().critBonus);
     return s;
   }
@@ -504,6 +1153,8 @@ export class GameEngine {
     if (this.phase === 'menu') {
       this.timeSec += dt;
       this.particles.update(dt, WORLD_W, WORLD_H, this.timeSec);
+      this.vfx.update(dt, false);
+      this.camera.update(dt, false);
       this.lastPhoebeAnim = this.phoebeAnim.update(dt, 0, 0, this.audio.getBeatPhase());
       this.lastPhrolovaAnim = this.phrolovaAnim.update(dt, 0, 0, this.audio.getBeatPhase());
       this.camX = WORLD_W / 2 - this.viewW / 2 + Math.sin(this.timeSec * 0.25) * 32;
@@ -514,30 +1165,67 @@ export class GameEngine {
     const input = this.input.consume(dt);
     if (input.pausePressed) {
       if (this.phase === 'loadout') this.toggleLoadout();
+      else if (this.phase === 'guide') this.toggleGuide();
       else if (this.phase === 'playing' || this.phase === 'paused') this.togglePause();
+      return;
+    }
+    if (input.guideTogglePressed && (this.phase === 'playing' || this.phase === 'guide')) {
+      this.toggleGuide();
       return;
     }
     if (input.loadoutTogglePressed && (this.phase === 'playing' || this.phase === 'loadout')) {
       this.toggleLoadout();
       return;
     }
+    // Brief <=0.3s decaying death shake on gameover screen, then unconditional hard reset!
+    if (this.phase === 'gameover') {
+      if (this.deathShakeTimer > 0) {
+        this.deathShakeTimer -= dt;
+        this.camera.update(dt, this.settings.screenShake);
+        if (this.deathShakeTimer <= 0) {
+          this.deathShakeTimer = 0;
+          this.camera.reset(this.getShakeDomTargets());
+        }
+      }
+      return;
+    }
     if (this.phase !== 'playing') return;
 
-    if (this.hitstopTimer > 0) {
-      this.hitstopTimer -= dt;
+    // Safe 18s Intermission Skewer Rest Station (no spawning, no hazards, Space skips!)
+    if (this.intermissionActive) {
+      this.intermissionSec -= dt;
+      this.vfx.update(dt, false);
+      this.camera.update(dt, false);
+      this.particles.update(dt, WORLD_W, WORLD_H, this.timeSec);
+      this.lastPhoebeAnim = this.phoebeAnim.update(dt, 0, 0, this.audio.getBeatPhase());
+      this.lastPhrolovaAnim = this.phrolovaAnim.update(dt, 0, 0, this.audio.getBeatPhase());
+      this.camX += (clamp(WORLD_W / 2 - this.viewW / 2, 0, Math.max(0, WORLD_W - this.viewW)) - this.camX) * Math.min(1, dt * 6);
+      this.camY += (clamp(WORLD_H / 2 - this.viewH / 2, 0, Math.max(0, WORLD_H - this.viewH)) - this.camY) * Math.min(1, dt * 6);
+      if (input.parryPressed || this.intermissionSec <= 0) {
+        this.skipIntermission();
+      } else {
+        this.hudEmitTimer += dt;
+        if (this.hudEmitTimer >= 0.08) { this.hudEmitTimer = 0; this.emitHud(); }
+      }
       return;
     }
 
-    // Perfect Dodge Time Freeze: enemies crawl at 15% speed while player runs at 100%!
-    const enemyDt = this.timeFreezeTimer > 0 ? dt * 0.15 : dt;
+    // CameraDirector handles precision hitstop (40-65ms), spring zoom, shake & impact frames!
+    this.vfx.update(dt, this.hecatePhantom !== null);
+    if (this.camera.update(dt, this.settings.screenShake)) {
+      return;
+    }
+
+    // Perfect Dodge Time Freeze (15% enemy speed) & Liberation Slow (12% enemy-only slow, hero/VFX stay 60fps!)
+    const enemyDt = this.timeFreezeTimer > 0 ? dt * 0.15 : this.liberationSlowTimer > 0 ? dt * 0.12 : dt;
     if (this.timeFreezeTimer > 0) this.timeFreezeTimer = Math.max(0, this.timeFreezeTimer - dt);
+    if (this.liberationSlowTimer > 0) this.liberationSlowTimer = Math.max(0, this.liberationSlowTimer - dt);
     if (this.dodgeCounterTimer > 0) this.dodgeCounterTimer = Math.max(0, this.dodgeCounterTimer - dt);
     if (this.introAtkBuffTimer > 0) this.introAtkBuffTimer = Math.max(0, this.introAtkBuffTimer - dt);
     if (this.prismShieldTimer > 0) this.prismShieldTimer = Math.max(0, this.prismShieldTimer - dt);
     if (this.hoartoiseArmorTimer > 0) this.hoartoiseArmorTimer = Math.max(0, this.hoartoiseArmorTimer - dt);
 
     this.timeSec += dt;
-    this.shakeMag *= Math.pow(0.84, dt * 60);
     if (this.lastJudgment && (this.lastJudgment.ttl -= dt) <= 0) this.lastJudgment = null;
     if (this.bossBanner && (this.bossBanner.ttl -= dt) <= 0) this.bossBanner = null;
     if (this.biomeBanner && (this.biomeBanner.ttl -= dt) <= 0) this.biomeBanner = null;
@@ -546,16 +1234,31 @@ export class GameEngine {
 
     if (input.emotePressed !== null) this.triggerEmoteHotkey(input.emotePressed);
 
+    // 1-second DPS Sampler for Analytics Lab!
+    this.dpsSampleTimer += dt;
+    if (this.dpsSampleTimer >= 1.0) {
+      this.dpsSampleTimer -= 1.0;
+      const curDps = Math.round(this.dpsBucketDmg);
+      this.peakDps = Math.max(this.peakDps, curDps);
+      this.dpsSamples.push({ t: Math.round(this.timeSec), dps: curDps, marker: this.pendingDpsMarker });
+      if (this.dpsSamples.length > 360) this.dpsSamples.shift();
+      this.dpsBucketDmg = 0;
+      this.pendingDpsMarker = undefined;
+    }
+
     // Passive circuit & cooldown timers
     const stats = this.getEchoStats();
+    const dawnBoost = this.getWeaponRefine('phoebe', 'oceans_gift') > 0 ? 1.35 : 1;
     const absolutionSlow = this.phoebeStance === 'absolution' && this.getMetaphorLv('absolution_nova') > 0 ? 0.85 : 1;
-    this.phoebePrayer = clamp(this.phoebePrayer + dt * 6.5 * stats.energyRegen * absolutionSlow, 0, 100);
+    this.phoebePrayer = clamp(this.phoebePrayer + dt * 6.5 * stats.energyRegen * dawnBoost * absolutionSlow, 0, 100);
     this.phoebeSkillCd = Math.max(0, this.phoebeSkillCd - dt);
     this.phoebeLibCd = Math.max(0, this.phoebeLibCd - dt);
     this.phrolovaSkillCd = Math.max(0, this.phrolovaSkillCd - dt);
     this.phrolovaLibCd = Math.max(0, this.phrolovaLibCd - dt);
     this.echoSkillCd = Math.max(0, this.echoSkillCd - dt);
     this.attackCd = Math.max(0, this.attackCd - dt);
+    this.grappleCooldown = Math.max(0, this.grappleCooldown - dt);
+    if (this.aegisCooldown > 0) this.aegisCooldown = Math.max(0, this.aegisCooldown - dt);
     this.style.update(dt);
 
     // Update music intensity
@@ -573,14 +1276,49 @@ export class GameEngine {
     const mouseWorldX = input.mouseScreenX + this.camX;
     const mouseWorldY = input.mouseScreenY + this.camY;
 
-    // Leader movement & Dodge (with 0.6s Perfect Dodge Time Freeze!)
-    this.updateLeaderMovement(active, dt, input.moveX, input.moveY, input.dodgePressed);
-    this.resolvePillarCollisions(active);
+    // Grapple Anchor (`T` key) / Boss Top-Down Plunge Slam!
+    if (input.grapplePressed && !this.grappleState && this.grappleCooldown <= 0) {
+      this.tryStartGrapple(active, mouseWorldX, mouseWorldY);
+    }
+
+    // Leader movement, Dodge, Broom-Staff Glide (Phoebe hold Shift >180ms), or Grapple zip!
+    if (this.grappleState) {
+      this.phoebeGliding = false;
+      this.updateGrappleFlight(active, dt);
+    } else {
+      this.updateLeaderMovement(active, dt, input.moveX, input.moveY, input.dodgePressed, input.glideActive);
+      this.resolvePillarCollisions(active);
+    }
     this.tether.update(dt, active, partner, mouseWorldX, mouseWorldY);
-    active.x = clamp(active.x, WORLD_MARGIN, WORLD_W - WORLD_MARGIN);
-    active.y = clamp(active.y, WORLD_MARGIN, WORLD_H - WORLD_MARGIN);
-    partner.x = clamp(partner.x, WORLD_MARGIN, WORLD_W - WORLD_MARGIN);
-    partner.y = clamp(partner.y, WORLD_MARGIN, WORLD_H - WORLD_MARGIN);
+    if (this.mode === 'training') {
+      const f = this.modeCtrl.trainingFlags;
+      if (f.infiniteHp) this.hp = this.maxHp;
+      if (f.infiniteEnergy) {
+        this.phoebePrayer = 100; this.phoebeFervor = 120; this.phoebeLibCd = 0; this.phrolovaLibCd = 0; this.phrolovaTuned = true;
+        while (this.phrolovaNotes.length < 6) this.phrolovaNotes.push(this.phrolovaNotes.length % 2 === 0 ? 'string' : 'vocal');
+      }
+      if (f.fullConcerto) this.concerto = 100;
+      if (f.zeroEchoCd) this.echoSkillCd = 0;
+      // Prune 3s rolling DPS window
+      const cutoff = this.timeSec - 3;
+      while (this.dummyDmgLog.length > 0 && this.dummyDmgLog[0].t < cutoff) this.dummyDmgLog.shift();
+    }
+
+    // Crisis modifier: bleed DoT
+    if (this.mode === 'hologram_rush' && this.modeCtrl.hasCrisis('bleed_dot')) {
+      this.bleedTickCd -= dt;
+      if (this.bleedTickCd <= 0) { this.bleedTickCd = 1.0; this.hp = Math.max(1, this.hp - 2); }
+    }
+
+    // Dynamic arena bounds clamping (1400x1400 compact coliseum in Tower!)
+    const minX = WORLD_W / 2 - this.arenaHalfW;
+    const maxX = WORLD_W / 2 + this.arenaHalfW;
+    const minY = WORLD_H / 2 - this.arenaHalfH;
+    const maxY = WORLD_H / 2 + this.arenaHalfH;
+    active.x = clamp(active.x, minX, maxX);
+    active.y = clamp(active.y, minY, maxY);
+    partner.x = clamp(partner.x, minX, maxX);
+    partner.y = clamp(partner.y, minY, maxY);
 
     // Smooth camera tracking
     this.camX += (clamp(active.x - this.viewW / 2, 0, Math.max(0, WORLD_W - this.viewW)) - this.camX) * Math.min(1, dt * 6.8);
@@ -643,41 +1381,97 @@ export class GameEngine {
       }
     }
 
-    // Active Phoebe Mirror Ring & Phrolova Hecate Phantom updates!
+    // Active Phoebe Mirror Rings, Phrolova Hecate Phantom & Lily Chain updates!
     this.updateMirrorRing(dt);
     this.updateHecatePhantom(dt);
+    this.updateLilyNodes(dt);
 
-    // Director spawns (all 9 Echoes + Shiny + Lv.120 Red-Name!)
-    const ev = this.director.update(
-      enemyDt,
-      this.timeSec,
-      this.biomeStage,
-      this.difficulty,
-      this.enemies.length,
-      this.boss !== null,
-      this.isEndless,
-      active.x,
-      active.y,
-      1 + this.getMetaphorLv('shiny_luck'),
-      this.rng
-    );
-    if (ev.enemies.length > 0) this.enemies.push(...ev.enemies);
-    if (ev.shinySpawned) {
-      this.banter.triggerPair(1, 0, BANTER_LINES.shiny[0], 3.5, 1.0);
-      this.pushJudgment('🌈 异相声骸出现在雷达彩虹星标!', '#f472b6');
+    // Mode-specific wave orchestration!
+    if (this.mode === 'hologram_rush') {
+      if (this.modeCtrl.bossRushInterlude > 0) {
+        this.modeCtrl.bossRushInterlude -= dt;
+        if (this.modeCtrl.bossRushInterlude <= 0) this.spawnBossRushWave(this.modeCtrl.bossRushStage + 1);
+      }
+      if (this.modeCtrl.hasCrisis('prism_jammer')) {
+        this.modeCtrl.prismJammerTimer -= dt;
+        if (this.modeCtrl.prismJammerTimer <= 0) {
+          this.modeCtrl.prismJammerTimer = 25;
+          this.enemies.push(this.director.createEchoEnemy('prism', active.x + 260, active.y + 120, this.timeSec, 'hologram', this.rng));
+        }
+      }
+    } else if (this.mode === 'tower') {
+      if (!this.modeCtrl.towerChoosingDoor) {
+        this.modeCtrl.towerFloorTimeSec += dt;
+        if (this.enemies.length === 0 && !this.boss) {
+          const ft = this.modeCtrl.towerFloorTimeSec;
+          const earned = ft <= 28 ? 3 : ft <= 48 ? 2 : 1;
+          this.modeCtrl.towerTotalStars += earned;
+          this.modeCtrl.towerChoosingDoor = true;
+          this.audio.playLevelUp();
+          this.pushJudgment(`第 ${this.modeCtrl.towerFloor} 层通关! +${earned}★`, '#fde047');
+        }
+      }
+    } else if (this.mode !== 'training' && this.mode !== 'tutorial') {
+      // Standard / Challenge / Endless Director spawns (all 9 Echoes + Shiny + Lv.120 Red-Name!)
+      const ev = this.director.update(
+        enemyDt,
+        this.timeSec,
+        this.biomeStage,
+        this.difficulty,
+        this.enemies.length,
+        this.boss !== null,
+        this.isEndless,
+        active.x,
+        active.y,
+        1 + this.getMetaphorLv('shiny_luck'),
+        this.rng
+      );
+      if (ev.enemies.length > 0) this.enemies.push(...ev.enemies);
+      if (ev.shinySpawned) {
+        this.banter.triggerPair(1, 0, BANTER_LINES.shiny[0], 3.5, 1.0);
+        this.pushJudgment('🌈 异相声骸出现在雷达彩虹星标!', '#f472b6');
+      }
+      if (ev.red120Spawned) {
+        this.banter.triggerPair(3, 5, BANTER_LINES.red120[0], 4.0, 1.2);
+        this.pushJudgment('☠ Lv.120 红名高危精英降临!', '#ff1744');
+      }
+      if (ev.boss) {
+        this.boss = ev.boss;
+        const meta = BOSS_ECHO_META[ev.boss.echoId as 'sentry_construct' | 'dragon_of_dirge' | 'nightmare_hecate'];
+        this.bossBanner = { bossId: ev.boss.echoId as 'sentry_construct' | 'dragon_of_dirge' | 'nightmare_hecate', name: meta.name, subtitle: meta.subtitle, ttl: 4.5, maxTtl: 4.5 };
+        this.camera.addShake(9);
+        if (ev.boss.echoId === 'nightmare_hecate') {
+          this.arenaRingActive = true;
+          this.arenaRingRadius = 1140;
+        }
+      }
     }
-    if (ev.red120Spawned) {
-      this.banter.triggerPair(3, 5, BANTER_LINES.red120[0], 4.0, 1.2);
-      this.pushJudgment('☠ Lv.120 红名高危精英降临!', '#ff1744');
+
+    // Track first 3 parry-ring encounters for world-space [Space] prompt
+    if (this.parryHintsShown < 3) {
+      for (const e of this.allLivingTargets()) {
+        if (e.parryWindowTimer > 0 && !this.seenParryEnemyIds.has(e.id)) {
+          this.seenParryEnemyIds.add(e.id);
+          this.parryHintsShown++;
+        } else if (e.parryWindowTimer <= 0) {
+          this.seenParryEnemyIds.delete(e.id);
+        }
+      }
     }
-    if (ev.boss) {
-      this.boss = ev.boss;
-      const meta = BOSS_ECHO_META[ev.boss.echoId as 'sentry_construct' | 'dragon_of_dirge' | 'nightmare_hecate'];
-      this.bossBanner = { bossId: ev.boss.echoId as 'sentry_construct' | 'dragon_of_dirge' | 'nightmare_hecate', name: meta.name, subtitle: meta.subtitle, ttl: 4.5, maxTtl: 4.5 };
-      this.shakeMag = 9;
-      if (ev.boss.echoId === 'nightmare_hecate') {
-        this.arenaRingActive = true;
-        this.arenaRingRadius = 1140;
+
+    // Safe zero-death Tutorial Lawn progression & auto-graduation!
+    if (this.mode === 'tutorial') {
+      this.hp = this.maxHp;
+      if (this.phoebeGliding) {
+        this.tutorialGlideSec += dt;
+        if (this.tutorialGlideSec >= 1.0) this.completeTutorialStep(0);
+      }
+      if (this.tutorialCompleteTimer > 0) {
+        this.tutorialCompleteTimer -= dt;
+        if (this.tutorialCompleteTimer <= 0) {
+          this.returnToMenu();
+          return;
+        }
       }
     }
 
@@ -723,6 +1517,7 @@ export class GameEngine {
     const isConcerto = this.concerto >= 100;
     const oldPos = { x: this.getActiveLeader().x, y: this.getActiveLeader().y };
     this.leader = target;
+    if (this.mode === 'tutorial' && target === 'phrolova') this.tutorialPhrolovaSwitched = true;
     this.phoebeCombo = 0;
     this.phrolovaCombo = 0;
 
@@ -771,7 +1566,7 @@ export class GameEngine {
     this.emitHud();
   }
 
-  private updateLeaderMovement(hero: CharacterEntity, dt: number, mx: number, my: number, dodgePressed: boolean): void {
+  private updateLeaderMovement(hero: CharacterEntity, dt: number, mx: number, my: number, dodgePressed: boolean, glideActive: boolean): void {
     if (hero.invulnTimer > 0) hero.invulnTimer -= dt;
     if (hero.hitFlash > 0) hero.hitFlash -= dt;
     if (hero.dodgeCooldown > 0) hero.dodgeCooldown -= dt;
@@ -783,9 +1578,36 @@ export class GameEngine {
     const onPad = this.picnicPads.some((p) => Math.abs(hero.x - p.x) < p.w * 0.5 && Math.abs(hero.y - p.y) < p.h * 0.5);
     const spd = 278 * (1 + this.style.getTier().speedBonus + this.metaSave.upgrades.moveSpeed * 0.05) * (onPad ? 1.28 : 1);
 
+    // Phoebe signature Broom-Staff Glide (strictly ONLY when holding Shift >= 180ms as Phoebe!)
+    const canGlide = hero.id === 'phoebe' && glideActive && this.phoebeStamina > 2;
+    this.phoebeGliding = canGlide;
+    if (canGlide) {
+      this.phoebeStamina = Math.max(0, this.phoebeStamina - dt * 30);
+      if (Math.random() < 0.45) {
+        this.particles.emit({
+          x: hero.x + (Math.random() - 0.5) * 18,
+          y: hero.y + 4,
+          vx: -hero.vx * 0.15,
+          vy: (Math.random() - 0.5) * 24,
+          size: 5 + Math.random() * 4,
+          endSize: 0.5,
+          color: Math.random() < 0.5 ? '#fde047' : '#fef9c3',
+          alpha: 0.9,
+          maxLife: 0.42,
+          rotation: Math.random() * 6,
+          rotSpeed: 4,
+          gravity: 0,
+          drag: 0.94,
+          shape: 'star',
+        });
+      }
+    } else {
+      this.phoebeStamina = Math.min(100, this.phoebeStamina + dt * 26);
+    }
+
     if (dodgePressed && hero.dodgeCooldown <= 0) {
       hero.dodgeTimer = 0.2;
-      hero.dodgeCooldown = 0.65;
+      hero.dodgeCooldown = this.modeCtrl.hasCrisis('dodge_slow_cd') ? 0.65 * 1.4 : 0.65;
       hero.invulnTimer = Math.max(hero.invulnTimer, 0.26);
       hero.dodgeDirX = mx !== 0 || my !== 0 ? mx : 1;
       hero.dodgeDirY = mx !== 0 || my !== 0 ? my : 0;
@@ -805,8 +1627,17 @@ export class GameEngine {
         this.phoebeHeavyReady = true;
         this.phrolovaReincarnation = true;
         this.addConcerto(24);
+        if (this.getMetaphorLv('perpetual_tuner') > 0) {
+          for (let n = 0; n < 3; n++) this.addPhrolovaNote(n % 2 === 0 ? 'string' : 'vocal');
+          this.phrolovaAftersound += this.getMetaphorLv('perpetual_tuner');
+        }
         this.audio.playDodgeTimeFreeze();
         this.style.addAction('dodge', 58);
+        this.camera.punchZoom(0.06, 0.35);
+        this.camera.triggerChromatic(9, 0.45);
+        this.camera.triggerImpactFrame('cyan_white', 2);
+        this.camera.addScreenRipple(0.5, 0.5, 620, '#7dd3fc', 0.48, 8);
+        this.camera.triggerSpeedLines(0.7, '#e0f2fe');
         this.pushJudgment('极限闪避! 时停闪反!', '#7dd3fc');
         if (this.getMetaphorLv('long_witchtime') > 0) {
           this.echoSkillCd = 0;
@@ -820,6 +1651,11 @@ export class GameEngine {
       hero.vx = hero.dodgeDirX * spd * 2.5;
       hero.vy = hero.dodgeDirY * spd * 2.5;
       hero.afterimages.push({ x: hero.x, y: hero.y, life: 0.78, flipX: hero.dodgeDirX < 0, view: 'side' });
+    } else if (this.phoebeGliding) {
+      const gx = mx !== 0 || my !== 0 ? mx : hero.dodgeDirX;
+      const gy = mx !== 0 || my !== 0 ? my : hero.dodgeDirY;
+      hero.vx += (gx * spd * 1.68 - hero.vx) * Math.min(1, dt * 11);
+      hero.vy += (gy * spd * 1.68 - hero.vy) * Math.min(1, dt * 11);
     } else {
       hero.vx += (mx * spd - hero.vx) * Math.min(1, dt * 14);
       hero.vy += (my * spd - hero.vy) * Math.min(1, dt * 14);
@@ -828,11 +1664,102 @@ export class GameEngine {
     hero.y += hero.vy * dt;
   }
 
+  private getSmartGrappleTarget(hero: CharacterEntity, mx: number, my: number): { x: number; y: number; isBossPlunge: boolean } | null {
+    // 1. Priority lock staggered Boss head for cinematic Top-Down Plunge Slam!
+    if (this.boss && this.boss.staggerTimer > 0 && Math.hypot(this.boss.x - hero.x, this.boss.y - hero.y) <= 780) {
+      return { x: this.boss.x, y: this.boss.y - 24, isBossPlunge: true };
+    }
+    // 2. Smart lock anchor in cursor forward cone!
+    const aimDx = mx - hero.x;
+    const aimDy = my - hero.y;
+    const aimLen = Math.hypot(aimDx, aimDy) || 1;
+    const ax = aimDx / aimLen;
+    const ay = aimDy / aimLen;
+
+    let best: { x: number; y: number; score: number } | null = null;
+    for (const a of this.grappleAnchors) {
+      const dx = a.x - hero.x;
+      const dy = a.y - hero.y;
+      const d = Math.hypot(dx, dy);
+      if (d < 90 || d > 1050) continue;
+      const cos = (dx / d) * ax + (dy / d) * ay;
+      if (cos >= 0.35) {
+        const score = cos * 2 - d / 1200;
+        if (!best || score > best.score) best = { x: a.x, y: a.y, score };
+      }
+    }
+    if (best) return { x: best.x, y: best.y, isBossPlunge: false };
+    // Gentle fallback: nearest anchor with positive alignment
+    let fb: { x: number; y: number; d: number } | null = null;
+    for (const a of this.grappleAnchors) {
+      const d = Math.hypot(a.x - mx, a.y - my);
+      const hd = Math.hypot(a.x - hero.x, a.y - hero.y);
+      if (hd < 90 || hd > 1100) continue;
+      if (!fb || d < fb.d) fb = { x: a.x, y: a.y, d };
+    }
+    return fb ? { x: fb.x, y: fb.y, isBossPlunge: false } : null;
+  }
+
+  private tryStartGrapple(hero: CharacterEntity, mx: number, my: number): void {
+    const t = this.getSmartGrappleTarget(hero, mx, my);
+    if (!t) {
+      this.pushJudgment('附近无钩锁锚点', '#94a3b8');
+      return;
+    }
+    this.grappleState = { startX: hero.x, startY: hero.y, targetX: t.x, targetY: t.y, isBossPlunge: t.isBossPlunge, speed: 1480 };
+    this.grappleCooldown = 2.0;
+    hero.invulnTimer = Math.max(hero.invulnTimer, 0.55);
+    this.camera.triggerSpeedLines(0.75, '#7dd3fc');
+    this.camera.punchZoom(-0.04, -0.2);
+    this.audio.playDash();
+    if (this.mode === 'tutorial') this.completeTutorialStep(4);
+    if (t.isBossPlunge) this.pushJudgment('钩锁锁头! 下落处决!', '#fde047');
+  }
+
+  private updateGrappleFlight(hero: CharacterEntity, dt: number): void {
+    const gs = this.grappleState;
+    if (!gs) return;
+    hero.invulnTimer = Math.max(hero.invulnTimer, 0.25);
+    const dx = gs.targetX - hero.x;
+    const dy = gs.targetY - hero.y;
+    const dist = Math.hypot(dx, dy);
+    const step = gs.speed * dt;
+    hero.afterimages.push({ x: hero.x, y: hero.y, life: 0.65, flipX: dx < 0, view: 'side' });
+    if (dist <= step + 18) {
+      hero.x = gs.targetX;
+      hero.y = gs.targetY;
+      this.grappleState = null;
+      if (gs.isBossPlunge) {
+        this.camera.triggerImpactFrame('bw', 2);
+        this.camera.triggerChromatic(11, 0.34);
+        this.camera.addShake(18);
+        this.camera.punchZoom(0.1, 0.45);
+        this.shockwaves.push({ x: hero.x, y: hero.y, radius: 22, maxRadius: 280, life: 0.45, maxLife: 0.45, color: '#fde047', lineWidth: 12 });
+        this.particles.burst(hero.x, hero.y, 20, { colors: ['#fde047', '#38bdf8', '#ffffff'], shape: 'star', speedMax: 320 });
+        for (const e of this.enemyHash.queryCircle(hero.x, hero.y, 280, this.queryBuf)) {
+          this.dealDamage(e, 520, this.leader === 'phoebe' ? 'spectro' : 'havoc', this.leader, 140);
+        }
+        this.audio.playStaggerBreak();
+        this.style.addAction('heavy', 78);
+        this.pushJudgment('钩锁下落猛击!!', '#fde047');
+      }
+    } else {
+      hero.x += (dx / dist) * step;
+      hero.y += (dy / dist) * step;
+    }
+  }
+
   // --- Phoebe & Phrolova Prototype Kits ---
 
   private spawnMirrorRing(x: number, y: number): void {
     const r = MIRROR_RING_RADIUS + this.getMetaphorLv('twin_mirror') * 45;
-    this.mirrorRing = { id: this.nextEntityId++, x, y, radius: r, life: 22, maxLife: 22, freezeDone: false, pulseCd: 0.9 };
+    const maxRings = Math.min(3, 1 + this.getMetaphorLv('triple_prism') * 2);
+    if (this.mirrorRings.length >= maxRings) this.mirrorRings.shift();
+    this.mirrorRings.push({ id: this.nextEntityId++, x, y, radius: r, life: 22, maxLife: 22, freezeDone: false, pulseCd: 0.9 });
+    if (this.mode === 'tutorial') {
+      this.tutorialMirrorPlaced = true;
+      if (this.tutorialHeavyDone) this.completeTutorialStep(1);
+    }
     this.audio.playMirrorRing();
     this.shockwaves.push({ x, y, radius: 18, maxRadius: r, life: 0.4, maxLife: 0.4, color: '#fde047', lineWidth: 8 });
     // Instant 2s stasis freeze & Hoartoise flip inside Mirror Ring!
@@ -845,9 +1772,10 @@ export class GameEngine {
 
   private handleSkillTap(mx: number, my: number): void {
     if (this.leader === 'phoebe') {
-      if (this.mirrorRing && this.phoebeSkillCd <= 0.1) {
-        // 2nd tap E: Blink straight into Mirror Ring center & detonate!
-        const mr = this.mirrorRing;
+      const maxRings = Math.min(3, 1 + this.getMetaphorLv('triple_prism') * 2);
+      if (this.mirrorRings.length > 0 && this.phoebeSkillCd <= 0.1 && (this.mirrorRings.length >= maxRings || this.getMetaphorLv('triple_prism') === 0)) {
+        // 2nd tap E: Blink straight into newest Mirror Ring center & detonate!
+        const mr = this.mirrorRings.pop()!;
         this.phoebe.x = mr.x;
         this.phoebe.y = mr.y;
         this.phoebe.invulnTimer = 0.4;
@@ -855,13 +1783,12 @@ export class GameEngine {
         for (const e of this.enemyHash.queryCircle(mr.x, mr.y, mr.radius, this.queryBuf)) {
           this.dealDamage(e, 145, 'spectro', 'phoebe', 48);
         }
-        this.mirrorRing = null;
-        this.phoebeSkillCd = 4.5;
+        this.phoebeSkillCd = this.mirrorRings.length > 0 ? 0.6 : 4.2;
         this.addConcerto(16);
         this.audio.playMirrorRing();
       } else if (this.phoebeSkillCd <= 0) {
         this.spawnMirrorRing(mx, my);
-        this.phoebeSkillCd = 0.8; // quick window to press E again to blink!
+        this.phoebeSkillCd = 0.65;
         this.addConcerto(12);
       }
     } else {
@@ -873,6 +1800,10 @@ export class GameEngine {
         this.phrolovaReincarnation = false;
         this.addPhrolovaNote('vocal');
         this.phrolovaAftersound += 1 + this.getMetaphorLv('aftersound_echo');
+        this.vfx.spawnSpiderLily(this.phrolova.x, this.phrolova.y, 215, 0.9, '#3b0764', '#ff2a55');
+        this.addLilyNode(this.phrolova.x, this.phrolova.y, 7.5);
+        this.vfx.addSlashRibbon(this.phrolova.x, this.phrolova.y - 16, 0, Math.PI * 1.65, 92, '#1f0012', '#c084fc', 26, 0.36);
+        this.particles.burst(this.phrolova.x, this.phrolova.y, 14, { colors: ['#c084fc', '#ff2a55', '#fde047'], shape: 'note' });
         this.shockwaves.push({ x: this.phrolova.x, y: this.phrolova.y, radius: 18, maxRadius: 215, life: 0.4, maxLife: 0.4, color: '#e11d48', lineWidth: 8 });
         for (const e of this.enemyHash.queryCircle(this.phrolova.x, this.phrolova.y, 215, this.queryBuf)) {
           if (e.echoId === 'hoartoise') e.tortoiseFlipped = true;
@@ -893,6 +1824,12 @@ export class GameEngine {
       this.phoebeFervor = 120;
       this.phoebeStance = 'confession';
       this.phoebeHeavyReady = true;
+      if (this.mode === 'tutorial') {
+        this.tutorialHeavyDone = true;
+        if (this.tutorialMirrorPlaced) this.completeTutorialStep(1);
+      }
+      this.vfx.spawnFeathers(this.phoebe.x, this.phoebe.y, '#38bdf8', 18);
+      this.camera.addScreenRipple(0.5, 0.5, 320, '#38bdf8', 0.38, 6);
       this.banter.setEmote('phoebe', 0, '告解形态！先给它们叠满光噪！', 2.4, 0.4);
       this.shockwaves.push({ x: this.phoebe.x, y: this.phoebe.y, radius: 18, maxRadius: 170, life: 0.35, maxLife: 0.35, color: '#38bdf8', lineWidth: 8 });
       this.addConcerto(18);
@@ -904,11 +1841,37 @@ export class GameEngine {
     const dodgeBonus = this.dodgeCounterTimer > 0 ? 1.85 : 1.0;
 
     if (hero.id === 'phoebe') {
-      const inMirror = this.mirrorRing !== null && Math.hypot(hero.x - this.mirrorRing.x, hero.y - this.mirrorRing.y) <= this.mirrorRing.radius;
+      const inMirror = this.mirrorRings.some((mr) => Math.hypot(hero.x - mr.x, hero.y - mr.y) <= mr.radius);
       this.attackCd = inMirror ? 0.16 : 0.24;
       this.phoebeCombo = (this.phoebeCombo + 1) % 3;
       if (this.phoebeCombo === 2) this.phoebeHeavyReady = true;
       this.addConcerto(6);
+
+      // 【烤串圣餐】28% chance giant flaming holy kebab meteor!
+      if (this.getMetaphorLv('skewer_eucharist') > 0 && this.rng.chance(0.28)) {
+        this.projectiles.push({
+          id: this.nextEntityId++,
+          owner: 'phoebe',
+          kind: 'skewer_meteor',
+          element: 'spectro',
+          x: hero.x,
+          y: hero.y - 20,
+          vx: Math.cos(ang) * 520,
+          vy: Math.sin(ang) * 520,
+          radius: 22,
+          damage: 145 * this.getMetaphorLv('skewer_eucharist'),
+          vibDamage: 48,
+          critChance: this.getEchoStats().critRate,
+          pierce: 2,
+          bouncesLeft: 0,
+          life: 1.2,
+          maxLife: 1.2,
+          rot: ang,
+          rotSpeed: 10,
+          color: '#fb923c',
+          hitIds: new Set(),
+        });
+      }
 
       const bolts = inMirror ? 2 : 1;
       for (let k = 0; k < bolts; k++) {
@@ -949,6 +1912,10 @@ export class GameEngine {
         this.phrolovaReincarnation = false;
         this.addPhrolovaNote('string');
         this.phrolovaAftersound += 1 + this.getMetaphorLv('aftersound_echo');
+        this.vfx.addSlashRibbon(hero.x, hero.y - 14, ang, Math.PI * 0.92, 92, '#180010', '#ff2a55', 28, 0.32);
+        this.vfx.spawnSpiderLily(hero.x + Math.cos(ang) * 78, hero.y + Math.sin(ang) * 78, 86, 0.68, '#3b0014', '#fb7185');
+        this.addLilyNode(hero.x + Math.cos(ang) * 78, hero.y + Math.sin(ang) * 78, 7.0);
+        this.particles.burst(hero.x, hero.y - 10, 8, { colors: ['#ff2a55', '#fda4af', '#fde047'], shape: 'note' });
         this.projectiles.push({
           id: this.nextEntityId++,
           owner: 'phrolova',
@@ -974,6 +1941,7 @@ export class GameEngine {
         this.pushJudgment('亡与死的乐章 (+弦乐)', '#fb7185');
       } else {
         if (this.phrolovaCombo === 2) this.phrolovaReincarnation = true;
+        this.vfx.addSlashRibbon(hero.x, hero.y - 14, ang, 1.35, 62, '#2e1065', '#c084fc', 16, 0.22);
         this.projectiles.push({
           id: this.nextEntityId++,
           owner: 'phrolova',
@@ -1011,6 +1979,8 @@ export class GameEngine {
         this.phoebePrayer = 0;
         this.phoebeFervor = 120;
         this.phoebeStance = 'absolution';
+        this.vfx.spawnFeathers(this.phoebe.x, this.phoebe.y, '#fde047', 22);
+        this.camera.addScreenRipple(0.5, 0.5, 360, '#fde047', 0.4, 7);
         this.banter.setEmote('phoebe', 4, '赦罪形态！核爆收割光噪！', 2.4, 0.4);
         this.addConcerto(18);
       }
@@ -1022,8 +1992,63 @@ export class GameEngine {
       this.addConcerto(16);
 
       const isConf = this.phoebeStance === 'confession';
+      if (this.mode === 'tutorial') {
+        this.tutorialHeavyDone = true;
+        if (this.tutorialMirrorPlaced) this.completeTutorialStep(1);
+      }
+      // 【圣光轨道炮】Absolution Heavy becomes a screen-spanning piercing charged beam!
+      if (!isConf && this.getMetaphorLv('radiant_railgun') > 0) {
+        const ang = Math.atan2(my - this.phoebe.y, mx - this.phoebe.x);
+        const endX = this.phoebe.x + Math.cos(ang) * 1100;
+        const endY = this.phoebe.y + Math.sin(ang) * 1100;
+        const lv = this.getMetaphorLv('radiant_railgun');
+        this.lasers.push({ x1: this.phoebe.x, y1: this.phoebe.y - 14, x2: endX, y2: endY, color: '#fde047', width: 38 + lv * 12, life: 0.44, maxLife: 0.44, owner: 'friendly' });
+        this.camera.addShake(16, -Math.cos(ang), -Math.sin(ang));
+        this.camera.triggerChromatic(11, 0.3);
+        this.camera.punchZoom(0.08, 0.38);
+        for (const e of this.allLivingTargets()) {
+          if (distToSegSq(e.x, e.y, this.phoebe.x, this.phoebe.y, endX, endY) <= (42 + e.radius) ** 2) {
+            const fm = e.frazzleStacks > 0 ? 2.8 : 1.0;
+            this.dealDamage(e, (260 + lv * 110) * fm, 'spectro', 'phoebe', 75);
+          }
+        }
+        this.pushJudgment('圣光轨道炮 · 贯通!!', '#fde047');
+        return;
+      }
       const r = 135 * (isConf ? 1.1 : 1 + this.getMetaphorLv('absolution_nova') * 0.5);
       this.shockwaves.push({ x: mx, y: my, radius: 18, maxRadius: r, life: 0.38, maxLife: 0.38, color: isConf ? '#38bdf8' : '#fde047', lineWidth: 10 });
+      this.vfx.spawnFeathers(mx, my, isConf ? '#38bdf8' : '#fde047', 12);
+      if (!isConf) {
+        this.camera.addShake(10, mx - this.phoebe.x, my - this.phoebe.y);
+        this.camera.triggerChromatic(7, 0.22);
+        this.camera.punchZoom(0.04, 0.25);
+      }
+      if (this.getWeaponRefine('phoebe', 'radiant_bbq_skewer') > 0) {
+        for (let k = -1; k <= 1; k++) {
+          this.projectiles.push({
+            id: this.nextEntityId++,
+            owner: 'phoebe',
+            kind: 'skewer_meteor',
+            element: 'spectro',
+            x: mx + k * 42,
+            y: my - 190,
+            vx: k * 25,
+            vy: 560,
+            radius: 22,
+            damage: 145,
+            vibDamage: 42,
+            critChance: this.getEchoStats().critRate,
+            pierce: 2,
+            bouncesLeft: 0,
+            life: 0.75,
+            maxLife: 0.75,
+            rot: 1.5,
+            rotSpeed: 8,
+            color: '#fb923c',
+            hitIds: new Set(),
+          });
+        }
+      }
       for (const e of this.enemyHash.queryCircle(mx, my, r, this.queryBuf)) {
         if (isConf) {
           this.applyFrazzle(e, 5 + this.getMetaphorLv('confession_surge') * 3);
@@ -1045,6 +2070,13 @@ export class GameEngine {
       this.style.addAction('heavy', 68);
       this.addConcerto(25);
       this.audio.playHecateSlash();
+      this.vfx.spawnSpiralFinale(this.phrolova.x, this.phrolova.y);
+      this.camera.triggerImpactFrame('gold_crimson', 2);
+      this.camera.triggerChromatic(11, 0.32);
+      this.camera.triggerSpeedLines(0.85, '#ff2a55');
+      this.camera.punchZoom(0.08, 0.42);
+      this.camera.addShake(14);
+      this.liberationSlowTimer = 0.16;
       const pullR = 320 + this.getMetaphorLv('aftersound_echo') * 60;
       this.shockwaves.push({ x: this.phrolova.x, y: this.phrolova.y, radius: 22, maxRadius: pullR, life: 0.5, maxLife: 0.5, color: '#e11d48', lineWidth: 12 });
       const dmg = 340 + this.phrolovaAftersound * 28;
@@ -1053,6 +2085,21 @@ export class GameEngine {
         e.y += (this.phrolova.y - e.y) * 0.5;
         e.freezeTimer = Math.max(e.freezeTimer, 1.5);
         this.dealDamage(e, dmg, 'havoc', 'echo', 110 + this.getMetaphorLv('aftersound_echo') * 45);
+      }
+      // 【终末指挥棒风暴】leaves an 8s Black Hole Vortex pulling & burning foes!
+      if (this.getMetaphorLv('finale_vortex') > 0) {
+        this.groundZones.push({
+          id: this.nextEntityId++,
+          kind: 'finale_vortex',
+          x: this.phrolova.x,
+          y: this.phrolova.y,
+          radius: 230 + this.getMetaphorLv('finale_vortex') * 35,
+          life: 8.0,
+          maxLife: 8.0,
+          damage: 90 * this.getMetaphorLv('finale_vortex'),
+          tickCd: 0.25,
+          owner: 'friendly',
+        });
       }
       this.pushJudgment('谱曲终末! 已进入【定音】!', '#ff2a55');
     }
@@ -1066,9 +2113,20 @@ export class GameEngine {
     if (hero.id === 'phoebe') {
       if (this.phoebeLibCd > 0) return;
       this.phoebeLibCd = this.phoebeLibMaxCd;
+      this.pendingDpsMarker = 'lib';
       this.audio.playLiberation();
       this.style.addAction('liberation', 75);
       this.banter.triggerPair(1, 0, BANTER_LINES.libPhoebe[0], 3.0, 1.0);
+      this.vfx.triggerCutIn('phoebe', '启明之誓愿', 'ENLIGHTENMENT · RADIANT SHATTER', 1, 0.46, this.metaSave.equippedSkins.phoebe);
+      this.vfx.spawnStainedGlassBarrage(hero.x, hero.y, 14);
+      this.vfx.spawnFeathers(hero.x, hero.y, '#fde047', 16);
+      this.camera.triggerImpactFrame('gold_crimson', 2);
+      this.camera.triggerChromatic(11, 0.36);
+      this.camera.triggerSpeedLines(0.9, '#fef08a');
+      this.camera.addScreenRipple(0.5, 0.5, 760, '#fde047', 0.58, 12);
+      this.camera.punchZoom(0.1, 0.45);
+      this.camera.addShake(15);
+      this.liberationSlowTimer = 0.24; // Enemy-only slowdown; hero, Cut-in & particles stay locked at 60fps!
       this.shockwaves.push({ x: hero.x, y: hero.y, radius: 24, maxRadius: 680, life: 0.65, maxLife: 0.65, color: '#fde047', lineWidth: 16 });
       const isConf = this.phoebeStance === 'confession';
       for (const e of this.allLivingTargets()) {
@@ -1077,7 +2135,7 @@ export class GameEngine {
           this.dealDamage(e, isConf ? 260 : 520 * (e.frazzleStacks > 0 ? 1.8 : 1), 'spectro', 'phoebe', 120);
         }
       }
-      this.shakeMag = 12;
+      this.camera.addShake(12);
       this.pushJudgment('启明之誓愿!!', '#fde047');
     } else {
       if (this.hecatePhantom) {
@@ -1101,8 +2159,18 @@ export class GameEngine {
         slashAngle: 0,
       };
       this.phrolovaNotes = [];
+      this.pendingDpsMarker = 'lib';
       this.audio.playLiberation();
       this.style.addAction('liberation', 80);
+      this.vfx.triggerCutIn('phrolova', '指挥状态 · 赫卡忒降临', 'MAESTRO · SCARLET OVERTURE', 2, 0.48, this.metaSave.equippedSkins.phrolova);
+      this.vfx.spawnSpiderLily(hero.x, hero.y, 320, 1.25, '#1a000d', '#ff2a55');
+      this.particles.burst(hero.x, hero.y, 18, { colors: ['#ff2a55', '#fde047', '#fda4af'], shape: 'petal', speedMax: 300 });
+      this.camera.triggerImpactFrame('bw', 2);
+      this.camera.triggerChromatic(11, 0.36);
+      this.camera.triggerSpeedLines(0.9, '#ff2a55');
+      this.camera.punchZoom(0.09, 0.42);
+      this.camera.addShake(14);
+      this.liberationSlowTimer = 0.24; // Enemy-only slowdown; Cut-in & domain expand smoothly at 60fps!
       this.banter.triggerPair(1, 2, BANTER_LINES.libPhrolova[0], 3.4, 1.2);
       this.pushJudgment('指挥状态! 赫卡忒降临!', '#e11d48');
     }
@@ -1111,6 +2179,14 @@ export class GameEngine {
   private triggerHecateCurtainCall(): void {
     if (!this.hecatePhantom) return;
     const h = this.hecatePhantom;
+    this.vfx.spawnSpiderLily(h.x, h.y, 480, 1.25, '#18000c', '#ff2a55');
+    this.vfx.spawnScreenCrack(0.5, 0.5, '#ff2a55', 0.68, 12);
+    this.camera.triggerImpactFrame('gold_crimson', 2);
+    this.camera.triggerChromatic(12, 0.36);
+    this.camera.triggerSpeedLines(0.9, '#fda4af');
+    this.camera.punchZoom(0.1, 0.46);
+    this.camera.addShake(16);
+    this.liberationSlowTimer = 0.2;
     this.shockwaves.push({ x: h.x, y: h.y, radius: 24, maxRadius: 560, life: 0.65, maxLife: 0.65, color: '#ff2a55', lineWidth: 14 });
     for (const e of this.allLivingTargets()) {
       if (Math.hypot(e.x - h.x, e.y - h.y) <= 580) {
@@ -1118,7 +2194,7 @@ export class GameEngine {
       }
     }
     this.hecatePhantom = null;
-    this.shakeMag = 12;
+    this.camera.addShake(12);
     this.pushJudgment('谢幕 · 绯红花葬!', '#fda4af');
   }
 
@@ -1130,6 +2206,10 @@ export class GameEngine {
     h.slashAnim = 0.35;
     h.slashAngle = target ? Math.atan2(target.y - h.y, target.x - h.x) : 0;
     this.audio.playHecateSlash();
+    this.vfx.spawnRiftSlash(h.x, h.y - 38, h.slashAngle, 290, 26, '#ff2a55');
+    this.vfx.addSlashRibbon(h.x, h.y - 38, h.slashAngle, Math.PI * 1.15, 132, '#140009', '#ff2a55', 30, 0.36);
+    this.vfx.spawnSpiderLily(h.x, h.y, 175, 0.85, '#2b0012', '#ff2a55');
+    this.camera.addShake(11);
     this.style.addAction('hecate', 52);
     const blasts = 1 + this.getMetaphorLv('hecate_encore');
     this.shockwaves.push({ x: h.x, y: h.y, radius: 18, maxRadius: 240, life: 0.38, maxLife: 0.38, color: '#ff2a55', lineWidth: 10 });
@@ -1144,15 +2224,33 @@ export class GameEngine {
     if (!main || (!free && this.echoSkillCd > 0)) return;
     const def = ECHO_DEFS[main.id];
     const mult = 1 + this.getMetaphorLv('echo_overdrive') * 0.45;
-    if (!free) this.echoSkillCd = this.echoSkillMaxCd;
+    if (!free) this.echoSkillCd = this.echoSkillMaxCd * (this.modeCtrl.hasCrisis('echo_cd_up') ? 1.5 : 1);
     this.echoCasts++;
+    if (this.mode === 'tutorial' && this.tutorialAbsorbed) this.completeTutorialStep(3);
     this.style.addAction('echo', 46);
     this.addConcerto(15);
+    const ang = Math.atan2(my - hero.y, mx - hero.x);
+    this.vfx.spawnEchoProjection(main.id, hero.x, hero.y, def.accent);
+    this.particles.burst(hero.x, hero.y - 24, 18, { colors: [def.accent, '#ffffff', '#fde047'], shape: 'star', speedMax: 240 });
+    this.camera.punchZoom(0.035, 0.18);
+    if (main.id === 'sentry_construct') {
+      this.particles.burst(mx, my, 24, { colors: ['#60a5fa', '#e0f2fe', '#93c5fd'], shape: 'spark', speedMax: 320 });
+      this.vfx.addSlashRibbon(mx, my, ang, Math.PI * 1.4, 130, '#0c4a6e', '#60a5fa', 24, 0.34);
+    } else if (main.id === 'dragon_of_dirge') {
+      this.particles.burst(mx, my, 26, { colors: ['#fb923c', '#fde047', '#ef4444'], shape: 'flame', speedMax: 280 });
+      this.vfx.spawnRiftSlash(mx, my, ang, 240, 22, '#f97316');
+    } else if (main.id === 'nightmare_hecate') {
+      for (let s = 0; s < 3; s++) {
+        this.vfx.spawnRiftSlash(hero.x, hero.y - 24, ang + (s - 1) * 0.7, 290, 24, '#ff2a55');
+      }
+      this.vfx.spawnSpiderLily(hero.x, hero.y, 260, 0.95, '#1d000d', '#ff2a55');
+    } else if (main.id === 'diurnus_knight') {
+      this.vfx.addSlashRibbon(hero.x, hero.y - 18, ang, 1.8, 120, '#92400e', '#fde047', 26, 0.32);
+    }
 
     // Trigger Hecate Phantom cross-character combo EVERY time Q is cast!
     if (this.hecatePhantom) this.triggerHecateConcertoSlash();
 
-    const ang = Math.atan2(my - hero.y, mx - hero.x);
     if (main.id === 'gulpuff') {
       for (let i = -2; i <= 2; i++) {
         const a = ang + i * 0.22;
@@ -1173,7 +2271,7 @@ export class GameEngine {
     } else if (main.id === 'cuddle_wuddle') {
       this.shockwaves.push({ x: mx, y: my, radius: 22, maxRadius: 230, life: 0.45, maxLife: 0.45, color: '#f472b6', lineWidth: 12 });
       for (const e of this.enemyHash.queryCircle(mx, my, 230, this.queryBuf)) this.dealDamage(e, 260 * mult, 'havoc', 'echo', 140 * mult);
-      this.shakeMag = 10;
+      this.camera.addShake(10);
     } else if (main.id === 'diurnus_knight') {
       for (let i = -1; i <= 1; i++) {
         const a = ang + i * 0.28;
@@ -1209,6 +2307,11 @@ export class GameEngine {
     const drop = this.echoDrops.splice(bestIdx, 1)[0];
     this.echoInventory.unshift(drop.echo);
     this.echoesAbsorbed++;
+    if (this.mode === 'tutorial') {
+      this.tutorialAbsorbed = true;
+      this.echoSkillCd = 0; // Let player fire Q immediately after absorbing!
+      this.pushJudgment('已吸收声骸！现在按 Q 释放！', '#fde047');
+    }
     if (drop.echo.shiny) {
       this.shinyAbsorbed++;
       this.banter.triggerPair(1, 4, BANTER_LINES.absorbShiny[0], 3.2, 1.0);
@@ -1232,7 +2335,11 @@ export class GameEngine {
   }
 
   private tryReverseCounter(hero: CharacterEntity, silentIfNone = false): void {
-    const extraWin = this.getMetaphorLv('golden_ring') * 0.09 + this.metaSave.upgrades.beatBonus * 0.02;
+    if (!silentIfNone) this.parryAttempts++;
+    const metR = this.getWeaponRefine('phrolova', 'augment');
+    const metBonus = metR > 0 ? 0.025 + metR * 0.01 : 0;
+    const crisisWinMult = this.modeCtrl.hasCrisis('parry_narrow') ? 0.7 : 1;
+    const extraWin = (this.getMetaphorLv('golden_ring') * 0.09 + this.metaSave.upgrades.beatBonus * 0.02 + metBonus) * crisisWinMult;
     let countered = 0;
 
     // Check active Yellow-White Double Parry Rings on enemies/boss!
@@ -1269,18 +2376,38 @@ export class GameEngine {
     }
 
     if (countered > 0) {
+      if (silentIfNone) this.parryAttempts += countered;
       this.parryCount += countered;
       this.combo += countered;
+      if (this.mode === 'tutorial' && this.tutorialPhrolovaSwitched) this.completeTutorialStep(2);
+      if (this.modeCtrl.hecateDrillActive) this.modeCtrl.drillParryStreak += countered;
+      if (this.modeCtrl.drillParryStreak >= 4 && this.metaSave.cumulativeStats.fourParryStreak < 4) {
+        this.metaSave = {
+          ...this.metaSave,
+          cumulativeStats: { ...this.metaSave.cumulativeStats, fourParryStreak: 4 },
+        };
+        this.syncLiveAchievements();
+      }
+      if (metR > 0) this.addPhrolovaNote('string');
+      if (this.mode === 'tower' && this.modeCtrl.towerAffix.id === 'parry_thunder') {
+        for (const e of this.enemyHash.queryCircle(hero.x, hero.y, 460, this.queryBuf)) this.dealDamage(e, 220, 'spectro', 'echo', 45);
+      }
       this.audio.playReverseCounter();
-      this.hitstopTimer = 0.045;
-      this.shakeMag = 11;
+      this.camera.freeze(0.048);
+      this.camera.addShake(15);
+      this.camera.punchZoom(0.08, 0.42);
+      this.camera.triggerImpactFrame('bw', 2);
+      this.camera.triggerChromatic(10, 0.28);
+      this.camera.triggerSpeedLines(0.92, '#fde047');
+      this.camera.addScreenRipple(0.5, 0.5, 480, '#fde047', 0.42, 10);
+      this.particles.burst(hero.x, hero.y - 24, 24, { colors: ['#fde047', '#ffffff', '#fb923c'], shape: 'spark', speedMax: 360 });
       this.style.addAction('parry', 68 + countered * 18);
       this.addConcerto(18 + this.getMetaphorLv('golden_ring') * 10);
       this.phoebePrayer = Math.min(100, this.phoebePrayer + this.getMetaphorLv('golden_ring') * 20);
-      if (this.getMetaphorLv('scarlet_parry') > 0) {
-        this.addPhrolovaNote('string');
-        this.addPhrolovaNote('vocal');
-        this.phrolovaAftersound += this.getMetaphorLv('scarlet_parry');
+      if (this.getMetaphorLv('scarlet_parry') > 0 || this.getMetaphorLv('perpetual_tuner') > 0) {
+        const notes = this.getMetaphorLv('perpetual_tuner') > 0 ? 3 : 2;
+        for (let n = 0; n < notes; n++) this.addPhrolovaNote(n % 2 === 0 ? 'string' : 'vocal');
+        this.phrolovaAftersound += this.getMetaphorLv('scarlet_parry') + this.getMetaphorLv('perpetual_tuner');
       }
       if (this.getMetaphorLv('counter_quake') > 0) {
         this.shockwaves.push({ x: hero.x, y: hero.y, radius: 22, maxRadius: 260, life: 0.35, maxLife: 0.35, color: '#fde047', lineWidth: 10 });
@@ -1300,6 +2427,12 @@ export class GameEngine {
       e.staggerTimer = 5.0; // 5s paralyzed kneeling state (+50% dmg!)
       this.staggerCount++;
       this.audio.playStaggerBreak();
+      this.camera.freeze(0.06);
+      this.camera.triggerImpactFrame('gold_crimson', 3);
+      this.camera.triggerChromatic(11, 0.34);
+      this.camera.triggerSpeedLines(0.95, '#fde047');
+      this.camera.punchZoom(0.09, 0.45);
+      this.camera.addShake(16);
       this.style.addAction('stagger', 72);
       this.banter.triggerPair(1, 2, BANTER_LINES.stagger[0], 3.0, 0.8);
       this.pushJudgment('破韧瘫痪! 5秒爆发窗口!', '#fde047');
@@ -1310,7 +2443,7 @@ export class GameEngine {
     e.frazzleStacks = Math.min(10, e.frazzleStacks + stacks);
   }
 
-  private dealDamage(e: EchoEnemyEntity, raw: number, el: ElementType | 'none', src: 'phoebe' | 'phrolova' | 'echo', vibDmg = 0): void {
+  private dealDamage(e: EchoEnemyEntity, raw: number, el: ElementType | 'none', src: 'phoebe' | 'phrolova' | 'hecate' | 'echo' | 'reaction', vibDmg = 0): void {
     // Element Immunity mechanic for Prisms!
     if (e.echoId === 'prism' && e.prismElement && el === e.prismElement) {
       if (this.settings.showDamageNumbers) this.particles.spawnDamage(e.x, e.y - 38, '免疫! 切人', { color: '#cbd5e1', size: 15 });
@@ -1318,7 +2451,7 @@ export class GameEngine {
     }
 
     const stats = this.getEchoStats();
-    let dmg = raw * this.introAtkBuffMult;
+    let dmg = raw * this.introAtkBuffMult * (1 + stats.atkPct);
     if (el === 'spectro') dmg *= stats.spectroDmg;
     if (el === 'havoc') dmg *= stats.havocDmg;
     if (e.echoId === 'hoartoise' && !e.tortoiseFlipped) dmg *= 0.25; // 75% armor unless flipped!
@@ -1331,9 +2464,19 @@ export class GameEngine {
     e.hp -= dmg;
     e.hitFlash = 0.1;
     if (vibDmg > 0) this.damageVibration(e, vibDmg);
+    this.dpsBucketDmg += dmg;
     if (src === 'phoebe') this.phoebeDamage += dmg;
     else if (src === 'phrolova') this.phrolovaDamage += dmg;
+    else if (src === 'hecate') this.hecateDamage += dmg;
+    else if (src === 'reaction') this.reactionDamage += dmg;
     else this.echoDamage += dmg;
+    if (this.dummyId !== null && e.id === this.dummyId) {
+      e.hp = e.maxHp; // immortal dummy!
+      this.dummyTotalDmg += dmg;
+      this.dummyDmgLog.push({ t: this.timeSec, dmg });
+      const sum = this.dummyDmgLog.reduce((a, b) => a + b.dmg, 0);
+      this.dummyPeakDps = Math.max(this.dummyPeakDps, sum / 3);
+    }
 
     if (this.settings.showDamageNumbers) {
       this.particles.spawnDamage(e.x + this.rng.range(-12, 12), e.y - 34, dmg, {
@@ -1348,20 +2491,63 @@ export class GameEngine {
     return this.boss ? [...this.enemies, this.boss] : this.enemies;
   }
 
-  private updateMirrorRing(dt: number): void {
-    if (!this.mirrorRing) return;
-    const mr = this.mirrorRing;
-    mr.life -= dt;
-    mr.pulseCd -= dt;
-    if (this.getMetaphorLv('twin_mirror') > 0 && mr.pulseCd <= 0) {
-      mr.pulseCd = 0.95;
-      for (const e of this.enemyHash.queryCircle(mr.x, mr.y, mr.radius, this.queryBuf)) {
-        e.x += (mr.x - e.x) * 0.25;
-        e.y += (mr.y - e.y) * 0.25;
-        this.dealDamage(e, 45, 'spectro', 'phoebe', 12);
+  private addLilyNode(x: number, y: number, life = 7.0): void {
+    if (this.lilyNodes.length > 6) this.lilyNodes.shift();
+    this.lilyNodes.push({ x, y, life, maxLife: life, tickCd: 0.25 });
+  }
+
+  private updateLilyNodes(dt: number): void {
+    const chainLv = this.getMetaphorLv('lily_chain');
+    for (let i = this.lilyNodes.length - 1; i >= 0; i--) {
+      const ln = this.lilyNodes[i];
+      ln.life -= dt;
+      if (ln.life <= 0) { this.lilyNodes.splice(i, 1); continue; }
+      ln.tickCd -= dt;
+    }
+    if (chainLv > 0 && this.lilyNodes.length >= 2) {
+      for (let i = 0; i < this.lilyNodes.length; i++) {
+        for (let j = i + 1; j < this.lilyNodes.length; j++) {
+          const a = this.lilyNodes[i];
+          const b = this.lilyNodes[j];
+          if (Math.hypot(a.x - b.x, a.y - b.y) > 540) continue;
+            if (a.tickCd <= 0) {
+              for (const e of this.allLivingTargets()) {
+                if (distToSegSq(e.x, e.y, a.x, a.y, b.x, b.y) <= (24 + e.radius) ** 2) {
+                  this.dealDamage(e, 68 * chainLv, 'havoc', 'reaction', 18);
+                }
+              }
+            }
+        }
+        if (this.lilyNodes[i].tickCd <= 0) this.lilyNodes[i].tickCd = 0.28;
       }
     }
-    if (mr.life <= 0) this.mirrorRing = null;
+  }
+
+  private updateMirrorRing(dt: number): void {
+    const roaming = this.getMetaphorLv('roaming_sanctuary') > 0;
+    const twinLv = this.getMetaphorLv('twin_mirror');
+    for (let i = this.mirrorRings.length - 1; i >= 0; i--) {
+      const mr = this.mirrorRings[i];
+      mr.life -= dt;
+      mr.pulseCd -= dt;
+      if (roaming && i === this.mirrorRings.length - 1) {
+        mr.x += (this.phoebe.x - mr.x) * Math.min(1, dt * 6);
+        mr.y += (this.phoebe.y - mr.y) * Math.min(1, dt * 6);
+      }
+      if ((twinLv > 0 || roaming) && mr.pulseCd <= 0) {
+        mr.pulseCd = roaming ? 1.25 : 0.95;
+        const hits = this.enemyHash.queryCircle(mr.x, mr.y, mr.radius, this.queryBuf);
+        for (const e of hits) {
+          e.x += (mr.x - e.x) * 0.25;
+          e.y += (mr.y - e.y) * 0.25;
+          this.dealDamage(e, roaming ? 95 : 45, 'spectro', 'phoebe', 18);
+          if (roaming) {
+            this.vfx.pillars.push({ x: e.x, y: e.y, width: 26, height: 340, colorKey: 'gold', color: '#fde047', life: 0.4, maxLife: 0.4, delay: 0 });
+          }
+        }
+      }
+      if (mr.life <= 0) this.mirrorRings.splice(i, 1);
+    }
   }
 
   private updateHecatePhantom(dt: number): void {
@@ -1371,7 +2557,8 @@ export class GameEngine {
     if (h.slashAnim > 0) h.slashAnim -= dt;
     h.actCd -= dt;
     if (h.actCd <= 0) {
-      h.actCd = 1.6;
+      const batonBoost = this.getWeaponRefine('phrolova', 'lethean_elegy') > 0 ? 1.35 : 1;
+      h.actCd = 1.6 / batonBoost;
       const note = h.notes[h.noteIndex % h.notes.length];
       h.noteIndex++;
       const t = this.boss ?? this.findNearestEnemy(this.getActiveLeader().x, this.getActiveLeader().y, 580);
@@ -1379,9 +2566,31 @@ export class GameEngine {
       h.slashAnim = 0.28;
       h.slashAngle = 0;
       const r = note === 'vocal' ? 190 : 145;
-      this.shockwaves.push({ x: h.x, y: h.y, radius: 18, maxRadius: r, life: 0.35, maxLife: 0.35, color: note === 'vocal' ? '#c084fc' : '#ff2a55', lineWidth: 8 });
+      const hasBaton = batonBoost > 1;
+      this.vfx.spawnRiftSlash(h.x, h.y - 28, Math.random() * Math.PI, r * 1.45, hasBaton ? 24 : 18, hasBaton ? '#fde047' : note === 'vocal' ? '#c084fc' : '#ff2a55');
+      this.vfx.spawnSpiderLily(h.x, h.y, r * 0.85, 0.72, '#2d0014', note === 'vocal' ? '#c084fc' : '#ff2a55');
+      this.addLilyNode(h.x, h.y, 7.0);
+      this.shockwaves.push({ x: h.x, y: h.y, radius: 18, maxRadius: r, life: 0.35, maxLife: 0.35, color: hasBaton ? '#fde047' : note === 'vocal' ? '#c084fc' : '#ff2a55', lineWidth: 8 });
       for (const e of this.enemyHash.queryCircle(h.x, h.y, r, this.queryBuf)) {
-        this.dealDamage(e, 145 + this.phrolovaAftersound * 16, 'havoc', 'phrolova', 35);
+        this.dealDamage(e, 145 + this.phrolovaAftersound * 16, 'havoc', 'hecate', 35);
+      }
+      if (this.getWeaponRefine('phrolova', 'stringmaster') > 0) {
+        this.shockwaves.push({ x: h.x, y: h.y, radius: 22, maxRadius: r * 1.25, life: 0.45, maxLife: 0.45, color: '#c084fc', lineWidth: 10 });
+        for (const e of this.enemyHash.queryCircle(h.x, h.y, r * 1.25, this.queryBuf)) {
+          this.dealDamage(e, 95, 'havoc', 'reaction', 22);
+        }
+      }
+      // 【三重奏赫卡忒】2 flanking mini sub-Hecates fire synchronized slashes!
+      if (this.getMetaphorLv('trio_hecate') > 0) {
+        const subMult = 0.65 * this.getMetaphorLv('trio_hecate');
+        for (const ox of [-92, 92]) {
+          const sx = h.x + ox;
+          const sy = h.y + 18;
+          this.vfx.spawnRiftSlash(sx, sy - 20, Math.random() * Math.PI, 150, 14, '#fda4af');
+          for (const e of this.enemyHash.queryCircle(sx, sy, 130, this.queryBuf)) {
+            this.dealDamage(e, 110 * subMult, 'havoc', 'phrolova', 22);
+          }
+        }
       }
     }
     if (h.life <= 0) this.triggerHecateCurtainCall();
@@ -1406,7 +2615,7 @@ export class GameEngine {
   private detonateCrystalBarrel(ob: ArenaObstacle, active: CharacterEntity): void {
     ob.broken = true;
     ob.fuseTimer = 0;
-    this.shakeMag = Math.max(this.shakeMag, 12);
+    this.camera.addShake(12);
     this.shockwaves.push({ x: ob.x, y: ob.y, radius: 18, maxRadius: 230, life: 0.45, maxLife: 0.45, color: '#fb923c', lineWidth: 12 });
     this.particles.burst(ob.x, ob.y, 26, { colors: ['#fde047', '#fb923c', '#ff2a55'], shape: 'star' });
     this.audio.playStaggerBreak();
@@ -1417,7 +2626,7 @@ export class GameEngine {
   }
 
   private updateStageHazards(dt: number, active: CharacterEntity): void {
-    if (this.biomeStage >= 2) {
+    if (this.biomeStage >= 2 || (this.mode === 'hologram_rush' && this.modeCtrl.hasCrisis('arena_fissures')) || (this.mode === 'tower' && this.modeCtrl.towerAffix.id === 'floor_fire')) {
       for (const ob of this.obstacles) {
         if (ob.broken || ob.kind !== 'crystal_barrel' || ob.minStage > this.biomeStage) continue;
         if (ob.fuseTimer > 0) {
@@ -1438,7 +2647,7 @@ export class GameEngine {
                 this.dealDamage(e, 60, 'none', 'echo', 18);
               }
             }
-            if (Math.abs(active.x - f.x) < f.w * 0.5 && Math.abs(active.y - f.y) < f.h * 0.5) this.damagePlayer(14);
+            if (!this.phoebeGliding && Math.abs(active.x - f.x) < f.w * 0.5 && Math.abs(active.y - f.y) < f.h * 0.5) this.damagePlayer(14);
           }
         }
       }
@@ -1470,11 +2679,19 @@ export class GameEngine {
           z.tickCd = 0.35;
           for (const e of this.enemyHash.queryCircle(z.x, z.y, z.radius, this.queryBuf)) this.dealDamage(e, z.damage, 'havoc', 'echo', 15);
         }
+      } else if (z.kind === 'finale_vortex') {
+        z.tickCd -= dt;
+        for (const e of this.enemyHash.queryCircle(z.x, z.y, z.radius, this.queryBuf)) {
+          e.x += (z.x - e.x) * Math.min(1, dt * 2.4);
+          e.y += (z.y - e.y) * Math.min(1, dt * 2.4);
+          if (z.tickCd <= 0) this.dealDamage(e, z.damage, 'havoc', 'phrolova', 14);
+        }
+        if (z.tickCd <= 0) z.tickCd = 0.36;
       } else if (z.owner === 'enemy' && (z.kind === 'lamentation_domain' || z.kind === 'enemy_fire' || z.kind === 'frost_sweep')) {
         z.tickCd -= dt;
         if (z.tickCd <= 0) {
           z.tickCd = 0.45;
-          if (Math.hypot(active.x - z.x, active.y - z.y) < z.radius) this.damagePlayer(z.damage);
+          if (!this.phoebeGliding && Math.hypot(active.x - z.x, active.y - z.y) < z.radius) this.damagePlayer(z.damage);
         }
       }
       if (z.life <= 0) {
@@ -1514,19 +2731,34 @@ export class GameEngine {
       p.y += p.vy * step;
       p.rot += p.rotSpeed * step;
 
-      // Phoebe Mirror Ring Refraction Pull + golden bounce laser!
-      if (p.owner === 'phoebe' && !p.ringRefracted && this.mirrorRing) {
-        if (Math.hypot(p.x - this.mirrorRing.x, p.y - this.mirrorRing.y) < this.mirrorRing.radius) {
+      // Phoebe Mirror Ring Refraction Pull + Triple Prism laser web + 【和光回唱】 2x rainbow beam!
+      if (p.owner === 'phoebe' && !p.ringRefracted && this.mirrorRings.length > 0) {
+        const hitRing = this.mirrorRings.find((mr) => Math.hypot(p.x - mr.x, p.y - mr.y) < mr.radius);
+        if (hitRing) {
           p.ringRefracted = true;
-          const inside = this.enemyHash.queryCircle(this.mirrorRing.x, this.mirrorRing.y, this.mirrorRing.radius, this.queryBuf);
+          const lumMult = this.getWeaponRefine('phoebe', 'luminous_hymn') > 0 ? 2.0 : 1.0;
+          const beamCol = lumMult > 1 ? '#e879f9' : '#fde047';
+          const pts: Array<{ x: number; y: number }> = [{ x: p.x, y: p.y }];
+          for (const mr of this.mirrorRings) {
+            if (mr.id !== hitRing.id) {
+              pts.push({ x: mr.x, y: mr.y });
+              for (const e of this.enemyHash.queryCircle(mr.x, mr.y, mr.radius, this.queryBuf)) {
+                e.x += (mr.x - e.x) * 0.16;
+                e.y += (mr.y - e.y) * 0.16;
+                this.dealDamage(e, 34 * lumMult * Math.max(1, this.getMetaphorLv('triple_prism')), 'spectro', 'reaction', 8);
+              }
+            }
+          }
+          const inside = this.enemyHash.queryCircle(hitRing.x, hitRing.y, hitRing.radius, this.queryBuf);
           for (const e of inside) {
-            e.x += (this.mirrorRing.x - e.x) * 0.16;
-            e.y += (this.mirrorRing.y - e.y) * 0.16;
+            e.x += (hitRing.x - e.x) * 0.16;
+            e.y += (hitRing.y - e.y) * 0.16;
           }
-          if (inside.length > 0) {
-            const tgt = inside[0];
-            this.lasers.push({ x1: p.x, y1: p.y, x2: tgt.x, y2: tgt.y - 16, color: '#fde047', width: 4, life: 0.16, maxLife: 0.16, owner: 'friendly' });
+          const bounces = Math.min(3, inside.length);
+          for (let b = 0; b < bounces; b++) {
+            pts.push({ x: inside[b].x, y: inside[b].y - 16 });
           }
+          if (pts.length >= 2) this.vfx.addRefractionBeam(pts, beamCol, lumMult > 1 ? 8 : 6);
         }
       }
 
@@ -1565,6 +2797,10 @@ export class GameEngine {
         p.hitIds.add(e.id);
         if (p.frazzleAdd) this.applyFrazzle(e, p.frazzleAdd);
         if (p.slowSec) e.slowTimer = Math.max(e.slowTimer, p.slowSec);
+        if (p.kind === 'skewer_meteor') {
+          e.freezeTimer = Math.max(e.freezeTimer, 1.25);
+          this.particles.burst(e.x, e.y, 10, { colors: ['#fb923c', '#fde047', '#ef4444'], shape: 'flame', speedMax: 180 });
+        }
         this.dealDamage(e, p.damage, p.element, p.owner, p.vibDamage);
         if (p.pierce > 0) p.pierce--;
         else { hit = true; break; }
@@ -1603,7 +2839,7 @@ export class GameEngine {
         if (e.frazzleTickCd <= 0) {
           e.frazzleTickCd = 0.85;
           const fDmg = e.frazzleStacks * 18 * (1 + this.getMetaphorLv('confession_surge') * 0.45);
-          this.dealDamage(e, fDmg, 'spectro', 'phoebe', 4);
+          this.dealDamage(e, fDmg, 'spectro', 'reaction', 4);
         }
       }
 
@@ -1621,7 +2857,8 @@ export class GameEngine {
       const dx = active.x - e.x;
       const dy = active.y - e.y;
       const dist = Math.hypot(dx, dy) || 1;
-      const spd = e.speed * (e.slowTimer > 0 ? 0.5 : 1);
+      const dreadMult = this.hecatePhantom && !e.isBoss && this.getMetaphorLv('deadpan_dread') > 0 ? 0.5 : 1;
+      const spd = e.speed * (e.slowTimer > 0 ? 0.5 : 1) * dreadMult;
 
       // Disguised Chest Mimic ambush!
       if (e.mimicDisguised) {
@@ -1688,16 +2925,21 @@ export class GameEngine {
       } else if (e.echoId === 'cuddle_wuddle' || e.echoId === 'diurnus_knight') {
         e.x += (dx / dist) * spd * dt;
         e.y += (dy / dist) * spd * dt;
-        if (e.attackCd <= 0 && dist < 240) {
-          e.parryWindowTimer = 0.58;
-          e.parryWindowMax = 0.58;
-          e.attackCd = e.isRed120 ? 2.1 : 3.2;
-          this.groundZones.push({ id: this.nextEntityId++, kind: 'boss_red_circle', x: active.x, y: active.y, radius: e.echoId === 'cuddle_wuddle' ? 92 : 76, life: 0.62, maxLife: 0.62, damage: e.damage, tickCd: 0, owner: 'enemy' });
+        const isTutDummy = this.mode === 'tutorial' && e.id === this.tutorialDummyId;
+        const triggerDist = isTutDummy ? 390 : 240;
+        if (e.attackCd <= 0 && dist < triggerDist) {
+          const win = isTutDummy ? 1.1 : 0.58;
+          e.parryWindowTimer = win;
+          e.parryWindowMax = win;
+          e.attackCd = isTutDummy ? 2.5 : e.isRed120 ? 2.1 : 3.2;
+          if (!isTutDummy) {
+            this.groundZones.push({ id: this.nextEntityId++, kind: 'boss_red_circle', x: active.x, y: active.y, radius: e.echoId === 'cuddle_wuddle' ? 92 : 76, life: 0.62, maxLife: 0.62, damage: e.damage, tickCd: 0, owner: 'enemy' });
+          }
         }
       } else if (e.isBoss) {
         e.x += (dx / dist) * spd * dt;
         e.y += (dy / dist) * spd * dt;
-        const aggro = DIFFICULTY_DEFS[this.difficulty].bossAggroMult;
+        const aggro = DIFFICULTY_DEFS[this.difficulty].bossAggroMult * (this.modeCtrl.hasCrisis('boss_aggro_up') ? 1.35 : 1);
         if (e.echoId === 'sentry_construct' && e.laserActive) {
           e.aiTimer -= dt;
           e.laserAngle += dt * 1.45;
@@ -1757,18 +2999,26 @@ export class GameEngine {
               e.attackCd = 0.72 / Math.max(0.85, Math.min(1.25, aggro));
               this.shockwaves.push({ x: e.x, y: e.y, radius: 22, maxRadius: 210, life: 0.28, maxLife: 0.28, color: '#ff2a55', lineWidth: 8 });
               if (e.comboStep === 0) {
-                for (let p = 0; p < 5; p++) {
-                  this.groundZones.push({ id: this.nextEntityId++, kind: 'hecate_petal_bomb', x: active.x + this.rng.range(-180, 180), y: active.y + this.rng.range(-150, 150), radius: 88, life: 1.0 + p * 0.2, maxLife: 1.0 + p * 0.2, damage: e.damage, tickCd: 0, owner: 'enemy' });
+                if (this.modeCtrl.hecateDrillActive) {
+                  // Training drill: keep looping pure 4-hit parry whip chain cleanly without petal clutter!
+                  e.comboStep = 4;
+                  e.attackCd = 1.05;
+                } else {
+                  for (let p = 0; p < 5; p++) {
+                    this.groundZones.push({ id: this.nextEntityId++, kind: 'hecate_petal_bomb', x: active.x + this.rng.range(-180, 180), y: active.y + this.rng.range(-150, 150), radius: 88, life: 1.0 + p * 0.2, maxLife: 1.0 + p * 0.2, damage: e.damage, tickCd: 0, owner: 'enemy' });
+                  }
+                  e.attackCd = 2.6 / aggro;
                 }
-                e.attackCd = 2.6 / aggro;
               }
             } else {
               e.parryWindowTimer = 0.6;
               e.parryWindowMax = 0.6;
               if (e.phase === 2) e.comboStep = 3;
               e.attackCd = (e.phase === 2 ? 0.74 : 2.5) / aggro;
-              for (let p = 0; p < 3; p++) {
-                this.groundZones.push({ id: this.nextEntityId++, kind: 'hecate_petal_bomb', x: active.x + this.rng.range(-150, 150), y: active.y + this.rng.range(-130, 130), radius: 85, life: 1.0 + p * 0.25, maxLife: 1.0 + p * 0.25, damage: e.damage, tickCd: 0, owner: 'enemy' });
+              if (!this.modeCtrl.hecateDrillActive) {
+                for (let p = 0; p < 3; p++) {
+                  this.groundZones.push({ id: this.nextEntityId++, kind: 'hecate_petal_bomb', x: active.x + this.rng.range(-150, 150), y: active.y + this.rng.range(-130, 130), radius: 85, life: 1.0 + p * 0.25, maxLife: 1.0 + p * 0.25, damage: e.damage, tickCd: 0, owner: 'enemy' });
+                }
               }
             }
           }
@@ -1776,8 +3026,8 @@ export class GameEngine {
       }
 
       if (!e.isBoss && !e.mimicDisguised) this.resolvePillarCollisions(e);
-      e.x = clamp(e.x, WORLD_MARGIN, WORLD_W - WORLD_MARGIN);
-      e.y = clamp(e.y, WORLD_MARGIN, WORLD_H - WORLD_MARGIN);
+      e.x = clamp(e.x, WORLD_W / 2 - this.arenaHalfW, WORLD_W / 2 + this.arenaHalfW);
+      e.y = clamp(e.y, WORLD_H / 2 - this.arenaHalfH, WORLD_H / 2 + this.arenaHalfH);
       if (dist < e.radius + active.radius - 6) this.damagePlayer(e.damage);
     }
   }
@@ -1786,16 +3036,41 @@ export class GameEngine {
     this.kills++;
     this.particles.burst(e.x, e.y, e.isBoss || e.isRed120 ? 34 : 10, { colors: e.isShiny ? ['#f472b6', '#fde047', '#38bdf8'] : ['#fde047', '#fb7185', '#fff'], shape: 'star' });
 
-    // Spread Frazzle on death metaphor!
-    if (e.frazzleStacks > 0 && this.getMetaphorLv('frazzle_spread') > 0) {
-      for (const n of this.enemyHash.queryCircle(e.x, e.y, 200, this.queryBuf)) this.applyFrazzle(n, 3);
+    // Spread Frazzle on death metaphor + 【光噪核连锁】 nuclear detonation!
+    if (e.frazzleStacks > 0 && (this.getMetaphorLv('frazzle_spread') > 0 || this.getMetaphorLv('frazzle_detonation') > 0)) {
+      const detLv = this.getMetaphorLv('frazzle_detonation');
+      const r = detLv > 0 ? 220 : 200;
+      if (detLv > 0) {
+        this.shockwaves.push({ x: e.x, y: e.y, radius: 14, maxRadius: r, life: 0.36, maxLife: 0.36, color: '#fde047', lineWidth: 10 });
+        this.particles.burst(e.x, e.y, 12, { colors: ['#fde047', '#ffffff', '#38bdf8'], shape: 'star', speedMax: 240 });
+      }
+      for (const n of this.enemyHash.queryCircle(e.x, e.y, r, this.queryBuf)) {
+        if (n.id === e.id) continue;
+        this.applyFrazzle(n, detLv > 0 ? 4 : 3);
+        if (detLv > 0) this.dealDamage(n, 165 * detLv, 'spectro', 'phoebe', 24);
+      }
+    }
+    // 【血幕狂欢】kills during Maestro extend Hecate duration by +0.4s (cap +12s)!
+    if (this.hecatePhantom && this.getMetaphorLv('blood_encore') > 0 && this.hecateExtendedSec < 12) {
+      this.hecatePhantom.life += 0.4;
+      this.hecateExtendedSec += 0.4;
     }
 
-    // Echo Drop roll! (3C=45%, 4C/Shiny/Red120/Mimic=100%, 1C=22%)
-    const dropChance = e.isBoss || e.isShiny || e.isRed120 || e.echoId === 'chest_mimic' ? 1.0 : e.isElite ? 0.45 : 0.22;
+    // Echo Drop + Tuner drop! (Elite/Red120/Boss drop Tuners!)
+    if (e.isBoss) this.tuners += 3;
+    else if (e.isRed120) this.tuners += 3;
+    else if (e.isElite && this.rng.chance(0.65)) this.tuners += 1;
+
+    const db = computeDataBank(this.metaSave);
+    const dropChance = e.isBoss || e.isShiny || e.isRed120 || e.echoId === 'chest_mimic' || (this.mode === 'tutorial' && e.id === this.tutorialDummyId) ? 1.0 : e.isElite ? 0.45 : 0.22;
     if (this.rng.chance(dropChance + this.metaSave.upgrades.skewerRate * 0.04)) {
-      const echoInst = rollEchoInstance(e.echoId, this.rng, { shiny: e.isShiny, forceGold: e.isRed120 || e.isBoss });
+      const goldBoost = this.rng.chance(db.goldBonusPct / 100);
+      const echoInst = rollEchoInstance(e.echoId, this.rng, { shiny: e.isShiny || this.rng.chance(db.shinyBonusPct / 100), forceGold: e.isRed120 || e.isBoss || goldBoost || this.mode === 'tutorial' });
       this.echoDrops.push({ id: this.nextEntityId++, echo: echoInst, x: e.x, y: e.y, bobPhase: this.rng.range(0, 6), life: 36 });
+    }
+    if (this.mode === 'tutorial' && e.id === this.tutorialDummyId) {
+      this.tutorialDummyId = null;
+      if (!this.tutorialSteps[3]) this.pushJudgment('太棒了！靠近按 [F] 吸收掉落声骸！', '#fde047');
     }
 
     this.pickups.push({ id: this.nextEntityId++, kind: 'xp', x: e.x, y: e.y, vx: this.rng.range(-40, 40), vy: this.rng.range(-40, 40), value: e.xpValue, bobPhase: 0, magnetized: false, life: 30 });
@@ -1805,22 +3080,33 @@ export class GameEngine {
     if (e.isRed120) {
       this.redMobsKilled++;
       this.runTickets += 120;
+      this.camera.freeze(0.065);
+      this.camera.triggerImpactFrame('gold_crimson', 3);
+      this.camera.triggerChromatic(14, 0.48);
+      this.camera.triggerSpeedLines(1.0, '#fde047');
+      this.camera.punchZoom(0.11, 0.48);
+      this.camera.addShake(20);
+      this.vfx.spawnScreenCrack(0.5, 0.5, '#ff1744', 0.85, 14);
       this.pushJudgment('🏆 屠红名成功! 掉落极品金声骸!', '#fde047');
     }
 
     if (e.isBoss) {
+      this.pendingDpsMarker = 'boss';
       const bid = e.echoId as 'sentry_construct' | 'dragon_of_dirge' | 'nightmare_hecate';
       this.defeatedBosses.push(bid);
-      if (bid === 'sentry_construct') {
-        this.biomeStage = 2;
-        this.biomeBanner = { stage: 2, ...BIOME_DEFS[2], ttl: 3.6, maxTtl: 3.6 };
-        this.audio.playBiomeShift(2);
-        this.banter.triggerPair(1, 0, BANTER_LINES.biome2[0], 3.8, 1.2);
+      if (this.mode === 'hologram_rush') {
+        if (this.modeCtrl.bossRushStage < 2) {
+          this.modeCtrl.bossRushInterlude = 3.0;
+          this.pushJudgment(`击败 ${BOSS_ECHO_META[bid].name}! 3秒后迎来下一位!`, '#fde047');
+        } else {
+          this.finishRun(true);
+        }
+      } else if (this.mode === 'tower' || this.mode === 'training') {
+        // Tower advances via 3 reward doors; training stays open!
+      } else if (bid === 'sentry_construct') {
+        this.enterIntermission(2);
       } else if (bid === 'dragon_of_dirge') {
-        this.biomeStage = 3;
-        this.biomeBanner = { stage: 3, ...BIOME_DEFS[3], ttl: 3.6, maxTtl: 3.6 };
-        this.audio.playBiomeShift(3);
-        this.banter.triggerPair(1, 2, BANTER_LINES.biome3[0], 3.8, 1.2);
+        this.enterIntermission(3);
       } else if (!this.isEndless) {
         this.finishRun(true);
       }
@@ -1830,15 +3116,32 @@ export class GameEngine {
   private damagePlayer(raw: number): void {
     const active = this.getActiveLeader();
     if (active.invulnTimer > 0) return;
+    // 【大草帽绝对领域】every 12s auto-blocks 1 hit & counter-stuns nearby enemies!
+    if (this.getMetaphorLv('strawhat_aegis') > 0 && this.aegisCooldown <= 0) {
+      this.aegisCooldown = 12;
+      active.invulnTimer = 0.85;
+      this.shockwaves.push({ x: active.x, y: active.y, radius: 22, maxRadius: 260, life: 0.42, maxLife: 0.42, color: '#fde047', lineWidth: 10 });
+      this.vfx.spawnFeathers(active.x, active.y, '#fde047', 16);
+      for (const e of this.enemyHash.queryCircle(active.x, active.y, 260, this.queryBuf)) {
+        e.freezeTimer = Math.max(e.freezeTimer, 2.0);
+        this.damageVibration(e, 75);
+      }
+      this.pushJudgment('大草帽绝对领域 · 免疫反震!', '#fde047');
+      return;
+    }
+    if (this.mode === 'tutorial') return; // Zero-death safe tutorial lawn!
+    if (this.mode === 'training' && this.modeCtrl.trainingFlags.infiniteHp) return;
+    if (this.modeCtrl.hecateDrillActive) this.modeCtrl.drillParryStreak = 0;
     const armorMult = this.hoartoiseArmorTimer > 0 ? 0.5 : 1;
+    const defMult = 100 / (100 + this.getEchoStats().flatDef * 0.4);
     const qMult = 1 + this.getMetaphorLv('counter_quake') * 0.15;
-    const dmg = Math.max(4, Math.round(raw * armorMult * qMult));
+    const dmg = Math.max(4, Math.round(raw * armorMult * defMult * qMult));
     this.hp -= dmg;
     active.invulnTimer = 0.75;
     active.hitFlash = 0.25;
     this.combo = 0;
     const pen = this.style.penalizeHit();
-    this.shakeMag = 9;
+    this.camera.addShake(9);
     this.audio.playPlayerHurt();
     this.particles.spawnDamage(active.x, active.y - 68, `-${dmg} (${pen.prevRank}→${pen.newRank})`, { crit: true, color: '#ff6b81', size: 22 });
     if (this.hp <= 0) {
@@ -1860,7 +3163,11 @@ export class GameEngine {
           this.xp += pk.value;
           if (this.xp >= this.xpNext) this.levelUp();
         } else if (pk.kind === 'skewer') {
-          this.hp = Math.min(this.maxHp, this.hp + pk.value);
+          const blockSkewer = this.modeCtrl.hasCrisis('no_skewer') || (this.mode === 'tower' && this.modeCtrl.towerAffix.id === 'crit_no_heal');
+          if (!blockSkewer) {
+            this.hp = Math.min(this.maxHp, this.hp + pk.value);
+            this.metaSave.cumulativeStats.skewers += 1;
+          }
         } else {
           this.runTickets += pk.value;
         }
@@ -1873,13 +3180,33 @@ export class GameEngine {
     this.xp -= this.xpNext;
     this.level++;
     this.xpNext = Math.round(52 + this.level * 26);
+    this.forceGoldNextLevelUp = false;
+    this.openLevelUpChoices();
+  }
+
+  private openLevelUpChoices(): void {
+    this.camera.reset(this.getShakeDomTargets());
     this.audio.playLevelUp();
     this.audio.pause();
-    const pool = [...ALL_METAPHOR_IDS].filter((id) => (this.metaphors.get(id) ?? 0) < METAPHOR_DEFS[id].maxLevel);
-    this.rng.shuffle(pool);
-    this.upgradeChoices = pool.slice(0, 3).map((id) => {
+    const available = [...ALL_METAPHOR_IDS].filter((id) => (this.metaphors.get(id) ?? 0) < METAPHOR_DEFS[id].maxLevel);
+    const goldPool = available.filter((id) => METAPHOR_DEFS[id].isMetamorphosis);
+    const normalPool = available.filter((id) => !METAPHOR_DEFS[id].isMetamorphosis);
+    this.rng.shuffle(goldPool);
+    this.rng.shuffle(normalPool);
+    const picked: UpgradeMetaphorId[] = [];
+    if ((this.forceAllMetamorph || this.forceGoldNextLevelUp) && goldPool.length > 0) {
+      picked.push(...goldPool.slice(0, 3));
+    } else {
+      // Guarantee at least 1 golden 【心象蜕变】 card per Level Up!
+      if (goldPool.length > 0) picked.push(goldPool[0]);
+      const rest = [...goldPool.slice(1), ...normalPool];
+      this.rng.shuffle(rest);
+      while (picked.length < 3 && rest.length > 0) picked.push(rest.shift()!);
+    }
+    this.forceGoldNextLevelUp = false;
+    this.upgradeChoices = picked.map((id) => {
       const d = METAPHOR_DEFS[id];
-      return { id, name: d.name, owner: d.owner, level: (this.metaphors.get(id) ?? 0) + 1, maxLevel: d.maxLevel, icon: d.icon, tag: d.tag, description: d.description, tradeoff: d.tradeoff, flavor: d.flavor };
+      return { id, name: d.name, owner: d.owner, level: (this.metaphors.get(id) ?? 0) + 1, maxLevel: d.maxLevel, icon: d.icon, tag: d.tag, description: d.description, tradeoff: d.tradeoff, flavor: d.flavor, isMetamorphosis: d.isMetamorphosis };
     });
     this.phase = 'levelup';
     this.emitHud();
@@ -1888,12 +3215,17 @@ export class GameEngine {
   selectUpgrade(id: UpgradeMetaphorId): void {
     this.metaphors.set(id, (this.metaphors.get(id) ?? 0) + 1);
     if (id === 'moonlit_blessing') {
-      this.maxHp = Math.max(50, Math.round(this.maxHp * 0.85));
-      this.hp = Math.min(this.hp, this.maxHp);
+      this.baseMaxHp = Math.max(50, Math.round(this.baseMaxHp * 0.85));
+      this.syncMaxHpFromEchoes();
     }
     this.phase = 'playing';
+    this.loop?.resetClock();
     this.audio.resume();
     this.input.clearPending();
+    if (this.mode === 'tower' && this.pendingDoorReward) {
+      this.pendingDoorReward = null;
+      this.startTowerFloor(this.modeCtrl.towerFloor + 1);
+    }
     this.emitHud();
   }
 
@@ -1925,11 +3257,30 @@ export class GameEngine {
 
   private finishRun(victory: boolean): void {
     this.audio.stop();
-    if (victory) this.audio.playVictory();
-    else this.audio.playGameOver();
+    if (victory) {
+      this.deathShakeTimer = 0;
+      this.camera.reset(this.getShakeDomTargets());
+      this.audio.playVictory();
+    } else {
+      // Allow a brief <=0.3s decaying death thump, then fixedUpdate hard-resets CameraDirector!
+      this.deathShakeTimer = 0.3;
+      this.camera.clampForDeath(0.3);
+      this.audio.playGameOver();
+    }
     const mult = DIFFICULTY_DEFS[this.difficulty].ticketMult;
     const ticketsEarned = Math.round((this.runTickets + this.timeSec / 12 + (victory ? 160 : 0)) * mult);
-    const hologramEmblem = victory && this.difficulty === 'hologram';
+    const astriteEarned = Math.round(
+      (victory ? 320 : 80) +
+      this.redMobsKilled * 160 +
+      (this.mode === 'hologram_rush' && victory ? (calcCrisisStars(Array.from(this.modeCtrl.activeCrisis)) * 30) : 0) +
+      (this.mode === 'tower' ? this.modeCtrl.towerTotalStars * 25 : 0) +
+      Math.floor(this.kills / 10) * 5
+    );
+    const prevAchSet = new Set(this.metaSave.unlockedAchievements);
+    const phoebeW = this.metaSave.equippedWeapons.phoebe;
+    const phrolovaW = this.metaSave.equippedWeapons.phrolova;
+    const hologramStars = this.mode === 'hologram_rush' ? calcCrisisStars(Array.from(this.modeCtrl.activeCrisis)) : undefined;
+    const hologramEmblem = (victory && this.difficulty === 'hologram') || (victory && this.mode === 'hologram_rush');
     const summary: RunSummary = {
       victory,
       endless: this.isEndless,
@@ -1937,6 +3288,11 @@ export class GameEngine {
       mode: this.mode,
       difficulty: this.difficulty,
       survivalSec: Math.round(this.timeSec),
+      exactTimeSec: Number(this.timeSec.toFixed(2)),
+      hologramStars,
+      towerFloor: this.mode === 'tower' ? this.modeCtrl.towerFloor : undefined,
+      towerStars: this.mode === 'tower' ? this.modeCtrl.towerTotalStars : undefined,
+      pickedMetamorphNames: this.pickedMetamorphIds.map((id) => METAPHOR_DEFS[id].name),
       level: this.level,
       kills: this.kills,
       ticketsEarned,
@@ -1962,9 +3318,26 @@ export class GameEngine {
       phoebeEmote: victory ? 1 : 5,
       phrolovaEmote: this.redMobsKilled > 0 ? 4 : victory ? 2 : 5,
       hologramEmblem,
+      astriteEarned,
+      dpsSamples: [...this.dpsSamples],
+      peakDps: Math.max(this.peakDps, this.dpsBucketDmg),
+      damageBreakdown: {
+        phoebe: Math.round(this.phoebeDamage),
+        phrolova: Math.round(this.phrolovaDamage),
+        hecate: Math.round(this.hecateDamage),
+        echo: Math.round(this.echoDamage),
+        reaction: Math.round(this.reactionDamage),
+      },
+      parryAttempts: Math.max(this.parryCount, this.parryAttempts),
+      equippedPhoebeWeapon: phoebeW && (this.metaSave.weapons[phoebeW] ?? 0) > 0 ? { id: phoebeW, refine: this.metaSave.weapons[phoebeW]! } : null,
+      equippedPhrolovaWeapon: phrolovaW && (this.metaSave.weapons[phrolovaW] ?? 0) > 0 ? { id: phrolovaW, refine: this.metaSave.weapons[phrolovaW]! } : null,
+      phoebeSkinId: this.metaSave.equippedSkins.phoebe,
+      phrolovaSkinId: this.metaSave.equippedSkins.phrolova,
+      newlyUnlockedAchievements: [],
     };
-    this.summary = summary;
     this.metaSave = applyRunToMeta(this.metaSave, summary);
+    summary.newlyUnlockedAchievements = this.metaSave.unlockedAchievements.filter((id) => !prevAchSet.has(id));
+    this.summary = summary;
     this.phase = victory ? 'victory' : 'gameover';
     this.emitHud();
   }
@@ -1988,30 +3361,69 @@ export class GameEngine {
   private render(): void {
     if (!this.renderer) return;
     const mp = this.input.getMouseScreenPos();
+    const bp = this.audio.getBeatPhase();
+    const beatPulse = Math.pow(Math.max(0, 1 - bp * 2.4), 2);
+    const allowRenderShake = this.phase === 'playing' || (this.phase === 'gameover' && this.deathShakeTimer > 0);
+    if (!allowRenderShake) {
+      this.camera.shakeX = 0;
+      this.camera.shakeY = 0;
+      this.camera.shakeOffsetX = 0;
+      this.camera.shakeOffsetY = 0;
+      if (this.phase === 'menu') this.camera.zoom = 1;
+    }
+    const activeHero = this.getActiveLeader();
     this.renderer.render(
       this.ctx,
       {
         timeSec: this.timeSec,
+        beatPulse,
+        vfxQuality: this.settings.vfxQuality,
+        vfx: this.vfx,
+        camera: this.camera,
         biomeStage: this.biomeStage,
         arenaRingRadius: this.arenaRingRadius,
         arenaRingActive: this.arenaRingActive,
         timeFreezeActive: this.timeFreezeTimer > 0,
         camX: this.camX,
         camY: this.camY,
-        shakeX: this.settings.screenShake ? (Math.random() - 0.5) * this.shakeMag * 2 : 0,
-        shakeY: this.settings.screenShake ? (Math.random() - 0.5) * this.shakeMag * 2 : 0,
+        shakeX: allowRenderShake ? this.camera.shakeOffsetX : 0,
+        shakeY: allowRenderShake ? this.camera.shakeOffsetY : 0,
+        activeHeroX: activeHero.x,
+        activeHeroY: activeHero.y,
+        showParryPrompt: this.mode === 'tutorial' || this.parryHintsShown <= 3,
         viewW: this.viewW,
         viewH: this.viewH,
         leaderId: this.leader,
         phoebe: this.phoebe,
         phoebeAnim: this.lastPhoebeAnim,
         phoebeStance: this.phoebeStance,
+        phoebeSkinId: this.metaSave.equippedSkins.phoebe,
+        phoebeWeaponId: this.metaSave.equippedWeapons.phoebe,
+        phoebeHaloColor: SKIN_DEFS[this.metaSave.equippedSkins.phoebe]?.haloColor,
+        phoebeTrailColor: SKIN_DEFS[this.metaSave.equippedSkins.phoebe]?.trailColor,
         phrolova: this.phrolova,
         phrolovaAnim: this.lastPhrolovaAnim,
         phrolovaReincarnation: this.phrolovaReincarnation,
+        phrolovaSkinId: this.metaSave.equippedSkins.phrolova,
+        phrolovaWeaponId: this.metaSave.equippedWeapons.phrolova,
+        phrolovaHaloColor: SKIN_DEFS[this.metaSave.equippedSkins.phrolova]?.haloColor,
+        phrolovaTrailColor: SKIN_DEFS[this.metaSave.equippedSkins.phrolova]?.trailColor,
         phrolovaMaestroActive: this.hecatePhantom !== null,
-        mirrorRing: this.mirrorRing,
+        mirrorRings: this.mirrorRings,
         hecatePhantom: this.hecatePhantom,
+        trioHecateActive: this.hecatePhantom !== null && this.getMetaphorLv('trio_hecate') > 0,
+        lilyNodes: this.lilyNodes,
+        lilyChainActive: this.getMetaphorLv('lily_chain') > 0,
+        phoebeGliding: this.phoebeGliding,
+        phoebeStamina: this.phoebeStamina,
+        aegisReady: this.getMetaphorLv('strawhat_aegis') > 0 && this.aegisCooldown <= 0,
+        grappleAnchors: this.grappleAnchors,
+        grappleState: this.grappleState,
+        grappleLockTarget: this.phase === 'playing' && !this.grappleState && this.grappleCooldown <= 0 ? this.getSmartGrappleTarget(this.getActiveLeader(), mp.x + this.camX, mp.y + this.camY) : null,
+        intermissionActive: this.intermissionActive,
+        arenaHalfW: this.arenaHalfW,
+        arenaHalfH: this.arenaHalfH,
+        towerChoosingDoor: this.mode === 'tower' && this.modeCtrl.towerChoosingDoor,
         inSpotlight: this.inSpotlight,
         obstacles: this.obstacles,
         picnicPads: this.picnicPads,
@@ -2059,10 +3471,16 @@ export class GameEngine {
       phoebeFervor: Math.round(this.phoebeFervor),
       phoebeStance: this.phoebeStance,
       phoebeSkillCd: this.phoebeSkillCd,
-      phoebeMirrorActive: this.mirrorRing !== null,
+      phoebeMirrorActive: this.mirrorRings.length > 0,
+      phoebeMirrorCount: this.mirrorRings.length,
       phoebeLibCd: this.phoebeLibCd,
       phoebeLibMaxCd: this.phoebeLibMaxCd,
       phoebeHeavyReady: this.phoebeHeavyReady,
+      phoebeGliding: this.phoebeGliding,
+      phoebeStamina: Math.round(this.phoebeStamina),
+      grappleReady: this.grappleCooldown <= 0,
+      grappleLockedBoss: Boolean(this.boss && this.boss.staggerTimer > 0 && Math.hypot(this.boss.x - active.x, this.boss.y - active.y) <= 780),
+      aegisReady: this.getMetaphorLv('strawhat_aegis') > 0 && this.aegisCooldown <= 0,
       phrolovaNotes: [...this.phrolovaNotes],
       phrolovaAftersound: this.phrolovaAftersound,
       phrolovaReincarnation: this.phrolovaReincarnation,
@@ -2079,10 +3497,70 @@ export class GameEngine {
       echoSkillMaxCd: this.echoSkillMaxCd,
       echoCostUsed: totalEchoCost(this.equippedEchoes),
       echoCostMax: MAX_ECHO_COST,
+      tuners: this.tuners,
       equippedEchoes: [...this.equippedEchoes],
       echoInventory: [...this.echoInventory],
       activeSonatas: computeSonataBonuses(this.equippedEchoes),
+      heroStats: (() => {
+        const st = this.getEchoStats();
+        return {
+          critRate: Math.round(st.critRate * 100),
+          critDmg: Math.round(st.critDmg * 100),
+          spectroDmg: Math.round(st.spectroDmg * 100),
+          havocDmg: Math.round(st.havocDmg * 100),
+          energyRegen: Math.round(st.energyRegen * 100),
+          atkPct: Math.round(st.atkPct * 100),
+          flatDef: Math.round(st.flatDef),
+          bonusHp: Math.round(st.bonusHp),
+        };
+      })(),
       nearbyEchoDropName: nearbyDrop ? `${nearbyDrop.echo.shiny ? '🌈 异相·' : ''}${ECHO_DEFS[nearbyDrop.echo.id].name} (${nearbyDrop.echo.cost}C)` : null,
+      hasTunableGoldEcho: this.tuners > 0 && this.echoInventory.some((e) => e.rarity === 'gold' && (!e.subStats || e.subStats.length === 0)),
+      showComboHints: this.settings.showComboHints,
+      comboHintText: (() => {
+        if (this.mode === 'tutorial') {
+          if (!this.tutorialSteps[0]) return '步骤 1：WASD 移动 + 菲比长按 Shift 御杖滑行 1 秒';
+          if (!this.tutorialSteps[1]) return '步骤 2：按 E 放镜之环，再长按 E/左键 切形态打星辉重击';
+          if (!this.tutorialSteps[2]) return '步骤 3：按 Tab 切弗洛洛，等黄白双圈重合按 Space 弹反！';
+          if (!this.tutorialSteps[3]) return this.tutorialAbsorbed ? '步骤 4：太好了！现在按 Q 释放声骸技能！' : '步骤 4：击倒教学木桩，靠近按 F 吸收声骸，再按 Q 释放';
+          if (!this.tutorialSteps[4]) return '步骤 5：瞄准发光锚点按 T 钩锁飞跃！';
+          return '🎉 新手教学全部完成！即将返回主菜单...';
+        }
+        if (this.boss && this.boss.staggerTimer > 0 && this.grappleCooldown <= 0) return 'Boss 破韧！按 T 钩锁下落猛击！';
+        if (this.concerto >= 100) return '协奏满！按 Tab 触发变奏切人！';
+        if (this.leader === 'phrolova' && this.phrolovaTuned && !this.hecatePhantom) return '定音就绪！按 R 召唤赫卡忒！';
+        if (this.leader === 'phrolova' && this.phrolovaNotes.length >= 6) return '6 乐声满！长按左键 · 谱曲终末！';
+        if (this.leader === 'phoebe' && this.phoebePrayer >= 100) return '祈愿满！长按 E·告解 / 长按左键·赦罪';
+        const parryNear = this.allLivingTargets().some((e) => e.parryWindowTimer > 0 && Math.hypot(e.x - active.x, e.y - active.y) <= 340);
+        if (parryNear) return '黄白双圈闪烁！按 Space 逆势回击！';
+        return null;
+      })(),
+      dodgeCooldownSec: Math.max(0, active.dodgeCooldown),
+      grappleCooldownSec: Math.max(0, this.grappleCooldown),
+      tutorialActive: this.mode === 'tutorial',
+      tutorialSteps: [...this.tutorialSteps],
+      tutorialCompleteBanner: this.mode === 'tutorial' && this.tutorialSteps.every(Boolean),
+      intermissionActive: this.intermissionActive,
+      intermissionSec: Math.max(0, this.intermissionSec),
+      intermissionNextStage: this.intermissionNextStage,
+      lastTuneFeedback: this.lastTuneFeedback,
+      hologramStars: calcCrisisStars(Array.from(this.modeCtrl.activeCrisis)),
+      hologramBossIndex: this.modeCtrl.bossRushStage,
+      hologramInterludeSec: Math.max(0, this.modeCtrl.bossRushInterlude),
+      towerFloor: this.modeCtrl.towerFloor,
+      towerTotalStars: this.modeCtrl.towerTotalStars,
+      towerAffixName: this.modeCtrl.towerAffix.name,
+      towerAffixDesc: this.modeCtrl.towerAffix.desc,
+      towerFloorTimeSec: this.modeCtrl.towerFloorTimeSec,
+      towerChoosingDoor: this.modeCtrl.towerChoosingDoor,
+      towerIsBossFloor: this.modeCtrl.towerFloor % 3 === 0,
+      trainingFlags: { ...this.modeCtrl.trainingFlags },
+      dummyActive: this.dummyId !== null,
+      dummyDps3s: this.dummyDmgLog.reduce((a, b) => a + b.dmg, 0) / 3,
+      dummyPeakDps: this.dummyPeakDps,
+      dummyTotalDmg: this.dummyTotalDmg,
+      hecateDrillActive: this.modeCtrl.hecateDrillActive,
+      drillParryStreak: this.modeCtrl.drillParryStreak,
       styleRank: this.style.rank,
       styleProgress: this.style.getProgressRatio(),
       styleFresh: this.style.lastFresh,
@@ -2096,6 +3574,8 @@ export class GameEngine {
       lastJudgment: this.lastJudgment ? { id: this.lastJudgment.id, text: this.lastJudgment.text, color: this.lastJudgment.color } : null,
       beatPhase: this.audio.getBeatPhase(),
       beatIndex: this.audio.getBeatIndexInBar(),
+      phoebeSkinId: this.metaSave.equippedSkins.phoebe,
+      phrolovaSkinId: this.metaSave.equippedSkins.phrolova,
       phoebeEmote: this.banter.phoebeEmote,
       phrolovaEmote: this.banter.phrolovaEmote,
       phoebeBanter: this.banter.phoebeBanter ? { ...this.banter.phoebeBanter } : null,

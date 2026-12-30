@@ -10,7 +10,7 @@ import {
   type EchoId,
   type ElementType,
 } from './types';
-import type { ArenaObstacle, EchoEnemyEntity, FissureVent, PicnicPad, Spotlight } from './Entities';
+import type { ArenaObstacle, EchoEnemyEntity, FissureVent, GrappleAnchor, PicnicPad, Spotlight } from './Entities';
 import { BOSS_ECHO_META } from './UpgradePool';
 
 export interface ArenaLayout {
@@ -18,6 +18,7 @@ export interface ArenaLayout {
   picnicPads: PicnicPad[];
   fissures: FissureVent[];
   spotlights: Spotlight[];
+  grappleAnchors: GrappleAnchor[];
 }
 
 export interface DirectorEvents {
@@ -120,7 +121,19 @@ export class DirectorSystem {
       { x: cx + 220, y: cy - 80, radius: 205, vx: -52, vy: 56 },
     ];
 
-    return { obstacles, picnicPads, fissures, spotlights };
+    // 8 Arena Grapple Anchors (`T` key high-speed zip anchors around mid-ring & edges!)
+    const grappleAnchors: GrappleAnchor[] = [];
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2 + (i % 2 === 0 ? 0.2 : 0.05);
+      const dist = i % 2 === 0 ? 520 : 890;
+      grappleAnchors.push({
+        id: this.nextId++,
+        x: cx + Math.cos(a) * dist,
+        y: cy + Math.sin(a) * dist,
+      });
+    }
+
+    return { obstacles, picnicPads, fissures, spotlights, grappleAnchors };
   }
 
   public createEchoEnemy(

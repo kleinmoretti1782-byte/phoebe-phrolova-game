@@ -31,12 +31,24 @@ export const LevelUpModal: React.FC<LevelUpModalProps> = ({ level, choices, onSe
 
         <div className="grid grid-cols-1 gap-3.5 md:grid-cols-3">
           {choices.map((ch, idx) => (
-            <div key={ch.id} className="flex flex-col justify-between rounded-[24px] border-[3px] border-ink bg-white p-4 shadow-card-sm">
+            <div
+              key={ch.id}
+              className={`flex flex-col justify-between rounded-[24px] p-4 shadow-card-sm ${
+                ch.isMetamorphosis
+                  ? 'border-[3.5px] border-[#ca8a04] bg-gradient-to-b from-[#fefce8] via-[#fffbeb] to-[#fef08a]/65 ring-2 ring-[#fde047]'
+                  : 'border-[3px] border-ink bg-white'
+              }`}
+            >
               <div>
                 <div className="flex items-center gap-2">
-                  <span className="flex h-12 w-12 items-center justify-center rounded-2xl border-2 border-ink bg-cream text-2xl">{ch.icon}</span>
+                  <span className={`flex h-12 w-12 items-center justify-center rounded-2xl border-2 text-2xl ${ch.isMetamorphosis ? 'border-[#ca8a04] bg-[#fde047]' : 'border-ink bg-cream'}`}>{ch.icon}</span>
                   <div>
-                    <span className="rounded-full bg-[#fef08a] px-2 py-0.5 text-[10px] font-black">{ch.tag}</span>
+                    <div className="flex flex-wrap items-center gap-1">
+                      {ch.isMetamorphosis && (
+                        <span className="rounded-full bg-gradient-to-r from-[#d97706] to-[#eab308] px-2 py-0.5 text-[10px] font-black text-white">★ 心象蜕变</span>
+                      )}
+                      <span className="rounded-full bg-[#fef08a] px-2 py-0.5 text-[10px] font-black text-ink">{ch.tag}</span>
+                    </div>
                     <div className="mt-0.5 text-base font-black text-ink">{ch.name}</div>
                   </div>
                 </div>
@@ -51,7 +63,11 @@ export const LevelUpModal: React.FC<LevelUpModalProps> = ({ level, choices, onSe
               <button
                 type="button"
                 onClick={() => onSelect(ch.id)}
-                className="storybook-btn mt-3 w-full rounded-xl bg-gradient-to-b from-[#ffe066] to-[#f5b942] py-2 text-sm font-black text-ink"
+                className={`storybook-btn mt-3 w-full rounded-xl py-2 text-sm font-black ${
+                  ch.isMetamorphosis
+                    ? 'bg-gradient-to-r from-[#eab308] via-[#facc15] to-[#f59e0b] text-[#422006]'
+                    : 'bg-gradient-to-b from-[#ffe066] to-[#f5b942] text-ink'
+                }`}
               >
                 选择 [{idx + 1}] · Lv.{ch.level}
               </button>

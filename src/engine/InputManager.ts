@@ -17,9 +17,12 @@ export interface InputSnapshot {
   absorbPressed: boolean; // F
   loadoutTogglePressed: boolean; // C
   switchLeaderTo: 'toggle' | 'phoebe' | 'phrolova' | null; // Tab / 1 / 2
-  dodgePressed: boolean; // Shift or Right Click
+  dodgePressed: boolean; // Shift or Right Click (instant dodge!)
+  glideActive: boolean; // Holding Shift >= 180ms (Phoebe broom-staff glide!)
+  grapplePressed: boolean; // T (Arena Grapple Anchor / Boss plunge!)
   parryPressed: boolean; // Space
   pausePressed: boolean; // Esc / P
+  guideTogglePressed: boolean; // H (Keybind & Combo Cheat Sheet)
   emotePressed: EmoteIndex | null; // F1..F6
   emoteWheelToggle: boolean; // V
 }
@@ -57,8 +60,12 @@ export class InputManager {
   private pendingLoadout = false;
   private pendingSwitch: 'toggle' | 'phoebe' | 'phrolova' | null = null;
   private pendingDodge = false;
+  private shiftDown = false;
+  private shiftHoldSec = 0;
+  private pendingGrapple = false;
   private pendingParry = false;
   private pendingPause = false;
+  private pendingGuide = false;
   private pendingEmote: EmoteIndex | null = null;
   private pendingEmoteWheel = false;
   private element: HTMLElement | null = null;
@@ -76,7 +83,14 @@ export class InputManager {
     }
 
     if (!e.repeat) {
-      if (code === 'ShiftLeft' || code === 'ShiftRight') this.pendingDodge = true;
+      const target = e.target as HTMLElement | null;
+      const typing = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA');
+      if (typing) return;
+      if (code === 'ShiftLeft' || code === 'ShiftRight') {
+        this.pendingDodge = true;
+        this.shiftDown = true;
+        this.shiftHoldSec = 0;
+      } else if (code === 'KeyT') this.pendingGrapple = true;
       else if (code === 'Space') this.pendingParry = true;
       else if (code === 'KeyE') {
         this.skillDown = true;
@@ -86,6 +100,7 @@ export class InputManager {
       else if (code === 'KeyQ') this.pendingEcho = true;
       else if (code === 'KeyF') this.pendingAbsorb = true;
       else if (code === 'KeyC') this.pendingLoadout = true;
+      else if (code === 'KeyH') this.pendingGuide = true;
       else if (code === 'Tab') this.pendingSwitch = 'toggle';
       else if (code === 'Digit1') this.pendingSwitch = 'phoebe';
       else if (code === 'Digit2') this.pendingSwitch = 'phrolova';
@@ -103,6 +118,10 @@ export class InputManager {
   private readonly onKeyUp = (e: KeyboardEvent): void => {
     const code = e.code;
     this.keys.delete(code);
+    if (code === 'ShiftLeft' || code === 'ShiftRight') {
+      this.shiftDown = false;
+      this.shiftHoldSec = 0;
+    }
     if (code === 'KeyE') {
       if (this.skillDown && !this.skillHoldFired) {
         this.pendingSkillTap = true;
@@ -119,6 +138,8 @@ export class InputManager {
     this.leftHoldSec = 0;
     this.skillDown = false;
     this.skillHoldSec = 0;
+    this.shiftDown = false;
+    this.shiftHoldSec = 0;
   };
 
   private readonly onMouseMove = (e: MouseEvent): void => {
@@ -196,7 +217,9 @@ export class InputManager {
   triggerLoadout(): void { this.pendingLoadout = true; }
   triggerSwitch(to: 'toggle' | 'phoebe' | 'phrolova'): void { this.pendingSwitch = to; }
   triggerDodge(): void { this.pendingDodge = true; }
+  triggerGrapple(): void { this.pendingGrapple = true; }
   triggerParry(): void { this.pendingParry = true; }
+  triggerGuide(): void { this.pendingGuide = true; }
   triggerEmote(idx: EmoteIndex): void { this.pendingEmote = idx; }
 
   clearPending(): void {
@@ -210,8 +233,10 @@ export class InputManager {
     this.pendingLoadout = false;
     this.pendingSwitch = null;
     this.pendingDodge = false;
+    this.pendingGrapple = false;
     this.pendingParry = false;
     this.pendingPause = false;
+    this.pendingGuide = false;
     this.pendingEmote = null;
     this.pendingEmoteWheel = false;
     this.skillDown = false;
@@ -225,6 +250,7 @@ export class InputManager {
 
   consume(dt = 1 / 60): InputSnapshot {
     if (this.mouseDownLeft) this.leftHoldSec += dt;
+    if (this.shiftDown) this.shiftHoldSec += dt;
     if (this.skillDown && !this.skillHoldFired) {
       this.skillHoldSec += dt;
       if (this.skillHoldSec >= 0.42) {
@@ -269,8 +295,11 @@ export class InputManager {
       loadoutTogglePressed: this.pendingLoadout,
       switchLeaderTo: this.pendingSwitch,
       dodgePressed: this.pendingDodge,
+      glideActive: this.shiftDown && this.shiftHoldSec >= 0.18,
+      grapplePressed: this.pendingGrapple,
       parryPressed: this.pendingParry,
       pausePressed: this.pendingPause,
+      guideTogglePressed: this.pendingGuide,
       emotePressed: this.pendingEmote,
       emoteWheelToggle: this.pendingEmoteWheel,
     };
@@ -285,8 +314,10 @@ export class InputManager {
     this.pendingLoadout = false;
     this.pendingSwitch = null;
     this.pendingDodge = false;
+    this.pendingGrapple = false;
     this.pendingParry = false;
     this.pendingPause = false;
+    this.pendingGuide = false;
     this.pendingEmote = null;
     this.pendingEmoteWheel = false;
 

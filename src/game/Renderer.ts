@@ -1,24 +1,33 @@
 import type { LoadedAssets } from '../engine/AssetLoader';
+import type { CameraDirector } from '../engine/CameraDirector';
 import type { ParticleSystem } from '../engine/ParticleSystem';
+import { PostProcessLayer } from '../engine/PostProcessLayer';
 import type { SpriteAnimState } from '../engine/SpriteAnimator';
+import type { VFXEngine } from '../engine/VFXEngine';
 import {
   WORLD_H,
-  WORLD_MARGIN,
   WORLD_W,
   type BiomeStage,
   type CharacterId,
   type EmoteIndex,
   type PhoebeStance,
+  type SkinId,
+  type VfxQuality,
+  type WeaponId,
 } from './types';
+import { WEAPON_CATALOG } from './CosmeticsCatalog';
 import type {
   ArenaObstacle,
   CharacterEntity,
   EchoEnemyEntity,
   FissureVent,
   FloatingEchoDrop,
+  GrappleAnchor,
+  GrappleState,
   GroundZone,
   HecatePhantomEntity,
   LaserBeam,
+  LilyNode,
   MirrorRingEntity,
   OverheadEmoteBubble,
   PicnicPad,
@@ -30,6 +39,10 @@ import type {
 
 export interface RenderScene {
   timeSec: number;
+  beatPulse: number;
+  vfxQuality: VfxQuality;
+  vfx: VFXEngine;
+  camera: CameraDirector;
   biomeStage: BiomeStage;
   arenaRingRadius: number;
   arenaRingActive: boolean;
@@ -38,18 +51,42 @@ export interface RenderScene {
   camY: number;
   shakeX: number;
   shakeY: number;
+  activeHeroX: number;
+  activeHeroY: number;
+  showParryPrompt: boolean;
   viewW: number;
   viewH: number;
   leaderId: CharacterId;
   phoebe: CharacterEntity;
   phoebeAnim: SpriteAnimState;
   phoebeStance: PhoebeStance;
+  phoebeSkinId: SkinId;
+  phoebeWeaponId: WeaponId | null;
+  phoebeHaloColor?: string;
+  phoebeTrailColor?: string;
   phrolova: CharacterEntity;
   phrolovaAnim: SpriteAnimState;
   phrolovaReincarnation: boolean;
+  phrolovaSkinId: SkinId;
+  phrolovaWeaponId: WeaponId | null;
+  phrolovaHaloColor?: string;
+  phrolovaTrailColor?: string;
   phrolovaMaestroActive: boolean;
-  mirrorRing: MirrorRingEntity | null;
+  mirrorRings: MirrorRingEntity[];
   hecatePhantom: HecatePhantomEntity | null;
+  trioHecateActive: boolean;
+  lilyNodes: LilyNode[];
+  lilyChainActive: boolean;
+  phoebeGliding: boolean;
+  phoebeStamina: number;
+  aegisReady: boolean;
+  grappleAnchors: GrappleAnchor[];
+  grappleState: GrappleState | null;
+  grappleLockTarget: { x: number; y: number; isBossPlunge: boolean } | null;
+  intermissionActive: boolean;
+  arenaHalfW: number;
+  arenaHalfH: number;
+  towerChoosingDoor: boolean;
   inSpotlight: boolean;
   obstacles: ArenaObstacle[];
   picnicPads: PicnicPad[];
@@ -76,6 +113,7 @@ export class Renderer {
   private emberPattern: CanvasPattern | null = null;
   private operaPattern: CanvasPattern | null = null;
   private lightMaskCanvas: HTMLCanvasElement;
+  private readonly postProcess = new PostProcessLayer();
 
   constructor(private readonly assets: LoadedAssets) {
     this.lightMaskCanvas = document.createElement('canvas');
@@ -154,17 +192,41 @@ export class Renderer {
   }
 
   render(ctx: CanvasRenderingContext2D, scene: RenderScene, particles: ParticleSystem): void {
-    const { viewW, viewH, camX, camY, shakeX, shakeY, biomeStage } = scene;
+    const { viewW, viewH, camX, camY, shakeX, shakeY, biomeStage, vfx, camera, beatPulse, vfxQuality } = scene;
+    const zoom = camera.zoom;
+    const bloomCtx = this.postProcess.prepareBloomPass(viewW, viewH, vfxQuality);
+
     ctx.save();
     ctx.fillStyle = biomeStage === 3 ? '#180d1b' : biomeStage === 2 ? '#4d3328' : '#85ba6a';
     ctx.fillRect(0, 0, viewW, viewH);
+
+    // Apply spring-damped zoom centered on viewport + camera translate + directional shake
+    ctx.translate(viewW * 0.5, viewH * 0.5);
+    ctx.scale(zoom, zoom);
+    ctx.translate(-viewW * 0.5, -viewH * 0.5);
     ctx.translate(Math.round(-camX + shakeX), Math.round(-camY + shakeY));
+
+    if (bloomCtx) {
+      bloomCtx.save();
+      bloomCtx.translate(viewW * 0.5, viewH * 0.5);
+      bloomCtx.scale(zoom, zoom);
+      bloomCtx.translate(-viewW * 0.5, -viewH * 0.5);
+      bloomCtx.translate(Math.round(-camX + shakeX), Math.round(-camY + shakeY));
+    }
 
     // Floor pattern
     const pat = biomeStage === 3 ? this.operaPattern : biomeStage === 2 ? this.emberPattern : this.grassPattern;
     if (pat) {
       ctx.fillStyle = pat;
       ctx.fillRect(0, 0, WORLD_W, WORLD_H);
+    }
+
+    // Phrolova Maestro Domain Expansion: Mirrored Crimson Stage + flowing glowing staves!
+    if (vfx.curtainOpen > 0.02) {
+      vfx.drawCrimsonOperaStage(ctx, camX, camY, viewW, viewH, scene.timeSec, beatPulse, vfx.curtainOpen, false);
+      if (bloomCtx) {
+        vfx.drawCrimsonOperaStage(bloomCtx, camX, camY, viewW, viewH, scene.timeSec, beatPulse, vfx.curtainOpen * 0.85, true);
+      }
     }
 
     // Picnic boost pads
@@ -184,14 +246,44 @@ export class Renderer {
       ctx.restore();
     }
 
-    // Arena fence border
+    // Dynamic arena fence border (compact 1400x1400 in Reverse Tower!)
     ctx.save();
     ctx.strokeStyle = biomeStage === 3 ? '#be123c' : biomeStage === 2 ? '#ea580c' : '#b9895b';
     ctx.lineWidth = 10;
+    const fx = WORLD_W / 2 - scene.arenaHalfW - 20;
+    const fy = WORLD_H / 2 - scene.arenaHalfH - 20;
     ctx.beginPath();
-    ctx.roundRect(WORLD_MARGIN - 20, WORLD_MARGIN - 20, WORLD_W - (WORLD_MARGIN - 20) * 2, WORLD_H - (WORLD_MARGIN - 20) * 2, 40);
+    ctx.roundRect(fx, fy, scene.arenaHalfW * 2 + 40, scene.arenaHalfH * 2 + 40, 40);
     ctx.stroke();
     ctx.restore();
+
+    // Reverse Tower 3 glowing North Reward Doors when floor cleared!
+    if (scene.towerChoosingDoor) {
+      const doors = [
+        { dx: -180, label: '调谐融合门', col: 'gold' as const, stroke: '#fde047' },
+        { dx: 0, label: '金色蜕变门', col: 'purple' as const, stroke: '#c084fc' },
+        { dx: 180, label: '烤串补给门', col: 'orange' as const, stroke: '#fb923c' },
+      ];
+      for (const d of doors) {
+        const px = WORLD_W / 2 + d.dx;
+        const py = WORLD_H / 2 - 220;
+        vfx.drawGlow(ctx, d.col, px, py, 64, 0.72);
+        ctx.save();
+        ctx.translate(px, py);
+        ctx.fillStyle = '#2d1c2e';
+        ctx.strokeStyle = d.stroke;
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.roundRect(-36, -54, 72, 108, 36);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#fff';
+        ctx.font = '900 12px "PingFang SC", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(d.label, 0, 6);
+        ctx.restore();
+      }
+    }
 
     // Stage 2 fissures
     if (biomeStage >= 2) {
@@ -225,33 +317,123 @@ export class Renderer {
       ctx.restore();
     }
 
-    // Phoebe Mirror Ring (镜之环!)
-    if (scene.mirrorRing) {
-      const m = scene.mirrorRing;
+    // Phoebe Mirror Rings (up to 3 simultaneous with 【三重折射棱镜阵】!) -> pre-baked Gothic Rose Window!
+    for (const m of scene.mirrorRings) {
+      vfx.drawGothicRoseWindow(ctx, m.x, m.y, m.radius, scene.timeSec, beatPulse, false);
+      if (bloomCtx) {
+        vfx.drawGothicRoseWindow(bloomCtx, m.x, m.y, m.radius, scene.timeSec, beatPulse, true);
+      }
+    }
+
+    // 【彼岸雷链交响】High-voltage crimson-gold lightning chains connecting any 2 blooming lily nodes!
+    if (scene.lilyChainActive && scene.lilyNodes.length >= 2) {
+      const drawChains = (targetCtx: CanvasRenderingContext2D, isBloom: boolean) => {
+        targetCtx.save();
+        targetCtx.lineCap = 'round';
+        for (let i = 0; i < scene.lilyNodes.length; i++) {
+          for (let j = i + 1; j < scene.lilyNodes.length; j++) {
+            const a = scene.lilyNodes[i];
+            const b = scene.lilyNodes[j];
+            if (Math.hypot(a.x - b.x, a.y - b.y) > 540) continue;
+            targetCtx.strokeStyle = isBloom ? '#ff2a55' : '#fde047';
+            targetCtx.lineWidth = isBloom ? 7 : 3;
+            targetCtx.beginPath();
+            targetCtx.moveTo(a.x, a.y - 10);
+            for (let s = 1; s < 5; s++) {
+              const t = s / 5;
+              const jx = Math.sin(scene.timeSec * 36 + s * 7 + i * 3) * 14;
+              const jy = Math.cos(scene.timeSec * 30 + s * 5 + j * 4) * 14;
+              targetCtx.lineTo(a.x + (b.x - a.x) * t + jx, a.y + (b.y - a.y) * t - 10 + jy);
+            }
+            targetCtx.lineTo(b.x, b.y - 10);
+            targetCtx.stroke();
+          }
+        }
+        targetCtx.restore();
+      };
+      drawChains(ctx, false);
+      if (bloomCtx) drawChains(bloomCtx, true);
+    }
+
+    // Arena Grapple Anchors (`T` key zip points + smart lock reticle!)
+    for (const a of scene.grappleAnchors) {
+      const locked = scene.grappleLockTarget !== null && !scene.grappleLockTarget.isBossPlunge && Math.hypot(a.x - scene.grappleLockTarget.x, a.y - scene.grappleLockTarget.y) < 10;
+      vfx.drawGlow(ctx, locked ? 'gold' : 'cyan', a.x, a.y - 10, locked ? 46 : 32, locked ? 0.85 : 0.52);
       ctx.save();
-      ctx.translate(m.x, m.y);
-      const pulse = 1 + Math.sin(scene.timeSec * 6) * 0.03;
-      const grad = ctx.createRadialGradient(0, 0, m.radius * 0.3, 0, 0, m.radius * pulse);
-      grad.addColorStop(0, 'rgba(253, 224, 71, 0.06)');
-      grad.addColorStop(0.85, 'rgba(250, 204, 21, 0.25)');
-      grad.addColorStop(1, 'rgba(250, 204, 21, 0.55)');
-      ctx.fillStyle = grad;
-      ctx.beginPath();
-      ctx.arc(0, 0, m.radius * pulse, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = '#fde047';
-      ctx.lineWidth = 4.5;
-      ctx.stroke();
-      // Inner rotating rune circle
-      ctx.rotate(scene.timeSec * 0.7);
-      ctx.strokeStyle = 'rgba(255,255,255,0.65)';
-      ctx.lineWidth = 2;
-      ctx.setLineDash([18, 12]);
-      ctx.beginPath();
-      ctx.arc(0, 0, m.radius * 0.84, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.setLineDash([]);
+      ctx.translate(a.x, a.y - 10);
+      ctx.rotate(scene.timeSec * (locked ? 2.4 : 0.8));
+      ctx.strokeStyle = locked ? '#fde047' : '#38bdf8';
+      ctx.lineWidth = locked ? 3.5 : 2.5;
+      ctx.strokeRect(-12, -12, 24, 24);
       ctx.restore();
+      if (locked) {
+        ctx.save();
+        ctx.fillStyle = '#0f172a';
+        ctx.strokeStyle = '#fde047';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.roundRect(a.x - 42, a.y - 50, 84, 24, 12);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#fde047';
+        ctx.font = '900 12px "PingFang SC", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('[T] 钩锁', a.x, a.y - 38);
+        ctx.restore();
+      }
+      if (bloomCtx) vfx.drawGlow(bloomCtx, locked ? 'gold' : 'cyan', a.x, a.y - 10, locked ? 52 : 34, 0.72);
+    }
+
+    // Smart-lock Boss Plunge Reticle!
+    if (scene.grappleLockTarget?.isBossPlunge) {
+      const bt = scene.grappleLockTarget;
+      ctx.save();
+      ctx.translate(bt.x, bt.y);
+      ctx.strokeStyle = scene.phoebeTrailColor ?? '#fde047';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(0, 0, 44 + Math.sin(scene.timeSec * 14) * 6, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = '#dc2626';
+      ctx.strokeStyle = '#fde047';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.roundRect(-62, -68, 124, 26, 13);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#fef08a';
+      ctx.font = '900 13px "PingFang SC", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('[T] 下落猛击!', 0, -55);
+      ctx.restore();
+    }
+
+    // Active Grapple Light Cable!
+    if (scene.grappleState) {
+      const hero = scene.leaderId === 'phoebe' ? scene.phoebe : scene.phrolova;
+      ctx.save();
+      ctx.strokeStyle = '#7dd3fc';
+      ctx.lineWidth = 6;
+      ctx.beginPath();
+      ctx.moveTo(hero.x, hero.y - 18);
+      ctx.lineTo(scene.grappleState.targetX, scene.grappleState.targetY);
+      ctx.stroke();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+      ctx.restore();
+      if (bloomCtx) {
+        bloomCtx.save();
+        bloomCtx.strokeStyle = '#38bdf8';
+        bloomCtx.lineWidth = 10;
+        bloomCtx.beginPath();
+        bloomCtx.moveTo(hero.x, hero.y - 18);
+        bloomCtx.lineTo(scene.grappleState.targetX, scene.grappleState.targetY);
+        bloomCtx.stroke();
+        bloomCtx.restore();
+      }
     }
 
     // Ground zones
@@ -266,6 +448,26 @@ export class Renderer {
         ctx.arc(z.x, z.y, z.radius, 0, Math.PI * 2);
         ctx.fill();
         ctx.stroke();
+      } else if (z.kind === 'finale_vortex') {
+        ctx.save();
+        ctx.translate(z.x, z.y);
+        ctx.fillStyle = `rgba(19, 0, 14, ${0.72 * lr})`;
+        ctx.strokeStyle = '#ff2a55';
+        ctx.lineWidth = 5;
+        ctx.beginPath();
+        ctx.arc(0, 0, z.radius * 0.52, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.rotate(scene.timeSec * 2.5);
+        ctx.strokeStyle = '#c084fc';
+        ctx.lineWidth = 3;
+        ctx.setLineDash([22, 16]);
+        ctx.beginPath();
+        ctx.arc(0, 0, z.radius * 0.88, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.restore();
+        if (bloomCtx) vfx.drawGlow(bloomCtx, 'crimson', z.x, z.y, z.radius * 0.95, 0.72 * lr);
       } else if (z.kind === 'ice_slow' || z.kind === 'frost_sweep') {
         ctx.fillStyle = `rgba(125,211,252,${0.34 * lr})`;
         ctx.beginPath();
@@ -288,7 +490,7 @@ export class Renderer {
       ctx.restore();
     }
 
-    // Shockwaves
+    // Shockwaves (main + bloom halo)
     for (const r of scene.shockwaves) {
       const t = 1 - r.life / r.maxLife;
       ctx.save();
@@ -298,6 +500,52 @@ export class Renderer {
       ctx.beginPath();
       ctx.arc(r.x, r.y, r.radius, 0, Math.PI * 2);
       ctx.stroke();
+      ctx.restore();
+      if (bloomCtx) {
+        bloomCtx.save();
+        bloomCtx.globalAlpha = Math.max(0, (1 - t) * 0.78);
+        bloomCtx.strokeStyle = r.color;
+        bloomCtx.lineWidth = r.lineWidth * (1.25 - t * 0.45);
+        bloomCtx.beginPath();
+        bloomCtx.arc(r.x, r.y, r.radius, 0, Math.PI * 2);
+        bloomCtx.stroke();
+        bloomCtx.restore();
+      }
+    }
+
+    // Warm Lantern Mobile Skewer Rest Stall during 2:00 / 4:00 intermission!
+    if (scene.intermissionActive) {
+      const sx = WORLD_W / 2;
+      const sy = WORLD_H / 2 - 20;
+      vfx.drawGlow(ctx, 'orange', sx, sy, 148, 0.72);
+      if (bloomCtx) vfx.drawGlow(bloomCtx, 'orange', sx, sy, 170, 0.8);
+      ctx.save();
+      ctx.translate(sx, sy);
+      // Wooden cart canopy
+      ctx.fillStyle = '#92400e';
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.roundRect(-68, -22, 136, 44, 12);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#dc2626';
+      ctx.beginPath();
+      ctx.roundRect(-78, -62, 156, 36, 10);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#fde047';
+      ctx.font = '900 16px "PingFang SC", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('🍢 拉古那移动烤串摊', 0, -40);
+      // Warm hanging lanterns
+      for (const lx of [-62, 0, 62]) {
+        ctx.fillStyle = '#facc15';
+        ctx.beginPath();
+        ctx.arc(lx, -22, 9, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
       ctx.restore();
     }
 
@@ -313,9 +561,9 @@ export class Renderer {
     ctx.setLineDash([]);
     ctx.restore();
 
-    // Absorbable Floating Echo Drops (`[F] 吸收`!)
+    // Absorbable Floating Echo Drops (`[F] 吸收声骸` with proximity glow!)
     for (const d of scene.echoDrops) {
-      this.drawEchoDrop(ctx, d, scene.timeSec);
+      this.drawEchoDrop(ctx, d, scene.timeSec, scene.activeHeroX, scene.activeHeroY);
     }
 
     // Pickups
@@ -348,22 +596,57 @@ export class Renderer {
     }
     for (const e of scene.enemies) {
       if (e.x < camX - 120 || e.x > camX + viewW + 120 || e.y < camY - 120 || e.y > camY + viewH + 120) continue;
-      list.push({ y: e.y, fn: () => this.drawEchoEnemy(ctx, e, scene.timeSec) });
+      list.push({ y: e.y, fn: () => this.drawEchoEnemy(ctx, e, scene.timeSec, vfx, scene.showParryPrompt) });
     }
     if (scene.boss) {
       const b = scene.boss;
-      list.push({ y: b.y, fn: () => this.drawEchoEnemy(ctx, b, scene.timeSec) });
+      list.push({ y: b.y, fn: () => this.drawEchoEnemy(ctx, b, scene.timeSec, vfx, scene.showParryPrompt) });
     }
     if (scene.hecatePhantom) {
       const h = scene.hecatePhantom;
-      list.push({ y: h.y - 20, fn: () => this.drawHecatePhantom(ctx, h, scene.timeSec) });
+      list.push({ y: h.y - 20, fn: () => this.drawHecatePhantom(ctx, h, scene.timeSec, vfx, 1.0) });
+      // 【三重奏赫卡忒】2 flanking mini sub-Hecates!
+      if (scene.trioHecateActive) {
+        const subL = { ...h, x: h.x - 92, y: h.y + 18 };
+        const subR = { ...h, x: h.x + 92, y: h.y + 18 };
+        list.push({ y: subL.y - 20, fn: () => this.drawHecatePhantom(ctx, subL, scene.timeSec, vfx, 0.6) });
+        list.push({ y: subR.y - 20, fn: () => this.drawHecatePhantom(ctx, subR, scene.timeSec, vfx, 0.6) });
+      }
     }
     list.push({ y: scene.phoebe.y, fn: () => this.drawHero(ctx, 'phoebe', scene.phoebe, scene.phoebeAnim, scene) });
     list.push({ y: scene.phrolova.y, fn: () => this.drawHero(ctx, 'phrolova', scene.phrolova, scene.phrolovaAnim, scene) });
     list.sort((a, b) => a.y - b.y);
     for (const item of list) item.fn();
 
-    // Lasers & Projectiles
+    // Bloom-layer glow halos for heroes, Frazzle starbursts, and yellow-white parry rings!
+    if (bloomCtx) {
+      vfx.drawHeroOrbitalHalo(bloomCtx, scene.phoebe.x, scene.phoebe.y, 'phoebe', scene.phoebeStance, false, scene.timeSec, beatPulse, true, scene.phoebeHaloColor);
+      vfx.drawHeroOrbitalHalo(bloomCtx, scene.phrolova.x, scene.phrolova.y, 'phrolova', 'none', scene.phrolovaReincarnation, scene.timeSec, beatPulse, true, scene.phrolovaHaloColor);
+      const drawEnemyBloom = (e: EchoEnemyEntity) => {
+        if (e.x < camX - 100 || e.x > camX + viewW + 100 || e.y < camY - 100 || e.y > camY + viewH + 100) return;
+        if (e.frazzleStacks > 0) vfx.drawFrazzleStarburst(bloomCtx, e.x, e.y, e.frazzleStacks, scene.timeSec, true);
+        if (e.parryWindowTimer > 0) {
+          vfx.drawGlow(bloomCtx, 'gold', e.x, e.y - (e.isBoss ? 66 : 36), e.isBoss ? 86 : 54, 0.72);
+        }
+      };
+      for (let i = 0; i < scene.enemies.length; i++) drawEnemyBloom(scene.enemies[i]);
+      if (scene.boss) drawEnemyBloom(scene.boss);
+      if (scene.hecatePhantom) {
+        bloomCtx.save();
+        bloomCtx.strokeStyle = '#ff2a55';
+        bloomCtx.lineWidth = 10;
+        bloomCtx.beginPath();
+        bloomCtx.arc(scene.hecatePhantom.x, scene.hecatePhantom.y - 74, 86, 0, Math.PI * 2);
+        bloomCtx.stroke();
+        bloomCtx.restore();
+      }
+    }
+
+    // World-space VFX 2.0 (Stained Dome, Spider Lilies, Echo Q Projections, Ribbons, Rifts, Pillars!)
+    vfx.renderWorldVFX(ctx, this.assets, scene.timeSec, false);
+    if (bloomCtx) vfx.renderWorldVFX(bloomCtx, this.assets, scene.timeSec, true);
+
+    // Lasers & Projectiles (echoed to bloom layer!)
     for (const l of scene.lasers) {
       ctx.save();
       ctx.globalAlpha = Math.max(0, l.life / l.maxLife);
@@ -378,8 +661,21 @@ export class Renderer {
       ctx.lineWidth = Math.max(2, l.width * 0.35);
       ctx.stroke();
       ctx.restore();
+      if (bloomCtx) {
+        bloomCtx.save();
+        bloomCtx.globalAlpha = Math.max(0, l.life / l.maxLife);
+        bloomCtx.strokeStyle = l.color;
+        bloomCtx.lineWidth = l.width * 2.2;
+        bloomCtx.lineCap = 'round';
+        bloomCtx.beginPath();
+        bloomCtx.moveTo(l.x1, l.y1);
+        bloomCtx.lineTo(l.x2, l.y2);
+        bloomCtx.stroke();
+        bloomCtx.restore();
+      }
     }
     this.drawProjectiles(ctx, scene.projectiles, camX, camY, viewW, viewH, scene.timeSec);
+    if (bloomCtx) this.drawProjectilesBloom(bloomCtx, scene.projectiles, camX, camY, viewW, viewH);
 
     particles.render(ctx);
     particles.renderAmbientPetals(ctx, camX, camY, viewW, viewH);
@@ -402,9 +698,13 @@ export class Renderer {
 
     particles.renderTexts(ctx);
     ctx.restore();
+    if (bloomCtx) bloomCtx.restore();
 
     // Stage 3 moving Opera Spotlights
     if (biomeStage === 3) this.drawOperaSpotlights(ctx, scene);
+
+    // Dual-pass Offscreen Bloom additive composite!
+    this.postProcess.compositeBloom(ctx, viewW, viewH, vfxQuality, beatPulse);
 
     // 0.6s Perfect Dodge blue-white Time Freeze vignette!
     if (scene.timeFreezeActive) {
@@ -417,36 +717,57 @@ export class Renderer {
       ctx.restore();
     }
 
+    // Screen-space VFX 2.0 Overlays (Opera Curtains, Shatter Cracks, Liberation Cut-ins!)
+    vfx.renderScreenOverlays(ctx, this.assets, viewW, viewH);
+
+    // Chromatic Aberration Tear pulse
+    const chroma = camera.getActiveChroma();
+    if (chroma > 0) {
+      this.postProcess.applyChromaticAberration(ctx.canvas, ctx, viewW, viewH, chroma, vfxQuality);
+    }
+
+    // Impact Frames, Comic Speed Lines, Screen-Space Ripples & Beat Edge Pulse
+    this.postProcess.renderImpactAndRipples(ctx, camera, viewW, viewH, beatPulse, vfx.curtainOpen > 0.2);
+
     // Offscreen pointer arrows (Boss / Red-120 / Shiny!)
     if (scene.isPlaying) this.drawOffscreenPointers(ctx, scene);
   }
 
-  private drawEchoDrop(ctx: CanvasRenderingContext2D, d: FloatingEchoDrop, timeSec: number): void {
+  private drawEchoDrop(ctx: CanvasRenderingContext2D, d: FloatingEchoDrop, timeSec: number, heroX: number, heroY: number): void {
     const bob = Math.sin(timeSec * 4.5 + d.bobPhase) * 6;
     const isGold = d.echo.rarity === 'gold';
+    const near = Math.hypot(heroX - d.x, heroY - d.y) < 165;
+    const pulse = near ? 1.12 + Math.sin(timeSec * 10) * 0.06 : 1;
     ctx.save();
     ctx.translate(d.x, d.y + bob);
+    ctx.scale(pulse, pulse);
     // Glowing phantom aura
-    const grad = ctx.createRadialGradient(0, -14, 4, 0, -14, 42);
-    grad.addColorStop(0, d.echo.shiny ? 'rgba(244,114,182,0.75)' : isGold ? 'rgba(250,204,21,0.7)' : 'rgba(192,132,252,0.7)');
+    const grad = ctx.createRadialGradient(0, -14, 4, 0, -14, near ? 56 : 42);
+    grad.addColorStop(0, d.echo.shiny ? 'rgba(244,114,182,0.82)' : isGold ? 'rgba(250,204,21,0.8)' : 'rgba(192,132,252,0.75)');
     grad.addColorStop(1, 'rgba(255,255,255,0)');
     ctx.fillStyle = grad;
     ctx.beginPath();
-    ctx.arc(0, -14, 42, 0, Math.PI * 2);
+    ctx.arc(0, -14, near ? 56 : 42, 0, Math.PI * 2);
     ctx.fill();
 
     const img = this.assets.echoes[d.echo.id];
-    ctx.globalAlpha = 0.88;
+    ctx.globalAlpha = 0.92;
     ctx.drawImage(img, -28, -44, 56, 56);
     ctx.globalAlpha = 1;
-    ctx.fillStyle = d.echo.shiny ? '#fde047' : '#fffcf4';
+    const label = `[F] 吸收声骸 ${d.echo.shiny ? '🌈' : ''}${d.echo.cost}C`;
+    const pw = 122;
+    ctx.fillStyle = near ? '#fde047' : 'rgba(255,252,244,0.94)';
     ctx.strokeStyle = INK;
-    ctx.lineWidth = 3;
-    ctx.font = '900 12px "PingFang SC", sans-serif';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.roundRect(-pw / 2, 12, pw, 22, 11);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = INK;
+    ctx.font = '900 11px "PingFang SC", sans-serif';
     ctx.textAlign = 'center';
-    const label = `[F] 吸收 ${d.echo.shiny ? '🌈' : ''}${d.echo.cost}C`;
-    ctx.strokeText(label, 0, 22);
-    ctx.fillText(label, 0, 22);
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, 0, 23);
     ctx.restore();
   }
 
@@ -487,16 +808,16 @@ export class Renderer {
     ctx.restore();
   }
 
-  private drawHecatePhantom(ctx: CanvasRenderingContext2D, h: HecatePhantomEntity, timeSec: number): void {
+  private drawHecatePhantom(ctx: CanvasRenderingContext2D, h: HecatePhantomEntity, timeSec: number, vfx: VFXEngine, scale = 1.0): void {
     ctx.save();
     ctx.translate(h.x, h.y + Math.sin(timeSec * 4) * 10);
-    ctx.globalAlpha = 0.72;
+    ctx.scale(scale, scale);
+    // Pre-baked crimson glow sprite instead of costly ctx.shadowBlur!
+    vfx.drawGlow(ctx, 'crimson', 0, -75, 118, 0.72);
+    ctx.globalAlpha = 0.74;
     const img = this.assets.echoes.nightmare_hecate;
-    ctx.shadowColor = '#e11d48';
-    ctx.shadowBlur = 24;
     ctx.drawImage(img, -95, -170, 190, 190);
     ctx.globalAlpha = 1;
-    // Crimson slash arc when attacking
     if (h.slashAnim > 0) {
       ctx.strokeStyle = '#ff2a55';
       ctx.lineWidth = 10;
@@ -507,7 +828,7 @@ export class Renderer {
     ctx.restore();
   }
 
-  private drawEchoEnemy(ctx: CanvasRenderingContext2D, e: EchoEnemyEntity, timeSec: number): void {
+  private drawEchoEnemy(ctx: CanvasRenderingContext2D, e: EchoEnemyEntity, timeSec: number, vfx: VFXEngine, showParryPrompt = false): void {
     // Disguised Chest Mimic looks like a glowing golden treasure box until close!
     if (e.mimicDisguised) {
       ctx.save();
@@ -538,13 +859,12 @@ export class Renderer {
     ctx.ellipse(0, 10, drawSize * 0.36, drawSize * 0.16, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    // Lv.120 Red-Name dark crimson lightning aura!
+    // Lv.120 Red-Name dark crimson lightning aura (pre-baked glow sprite, zero shadowBlur!)
     if (e.isRed120) {
+      vfx.drawGlow(ctx, 'crimson', 0, -drawSize * 0.4, drawSize * 0.72, 0.65);
       ctx.save();
       ctx.strokeStyle = '#ff1744';
       ctx.lineWidth = 3;
-      ctx.shadowColor = '#dc2626';
-      ctx.shadowBlur = 16;
       for (let i = 0; i < 4; i++) {
         const a = timeSec * 7 + (i * Math.PI) / 2;
         ctx.beginPath();
@@ -555,14 +875,13 @@ export class Renderer {
       ctx.restore();
     }
 
-    // Shiny (异相闪光) rainbow star aura!
+    // Shiny (异相闪光) rainbow star aura (pre-baked glow sprite, zero shadowBlur!)
     if (e.isShiny) {
       const hue = Math.floor(timeSec * 220) % 360;
+      vfx.drawGlow(ctx, Math.floor(timeSec * 4) % 2 === 0 ? 'purple' : 'gold', 0, -drawSize * 0.4, drawSize * 0.7, 0.72);
       ctx.save();
       ctx.strokeStyle = `hsl(${hue}, 95%, 65%)`;
       ctx.lineWidth = 4;
-      ctx.shadowColor = `hsl(${hue}, 95%, 60%)`;
-      ctx.shadowBlur = 18;
       ctx.beginPath();
       ctx.arc(0, -drawSize * 0.4, drawSize * 0.48, 0, Math.PI * 2);
       ctx.stroke();
@@ -588,33 +907,52 @@ export class Renderer {
       ctx.beginPath();
       ctx.arc(0, 0, outerR, 0, Math.PI * 2);
       ctx.stroke();
-      ctx.fillStyle = '#fde047';
-      ctx.strokeStyle = '#92400e';
-      ctx.lineWidth = 3;
-      ctx.font = '900 14px "PingFang SC", sans-serif';
-      ctx.textAlign = 'center';
-      ctx.strokeText('弹!', 0, -outerR - 6);
-      ctx.fillText('弹!', 0, -outerR - 6);
+      if (showParryPrompt) {
+        const py = -outerR - 22;
+        ctx.fillStyle = '#0f172a';
+        ctx.strokeStyle = '#fde047';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.roundRect(-64, py - 12, 128, 24, 12);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#fde047';
+        ctx.font = '900 12px "PingFang SC", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('[Space] 逆势回击!', 0, py);
+      } else {
+        ctx.fillStyle = '#fde047';
+        ctx.strokeStyle = '#92400e';
+        ctx.lineWidth = 3;
+        ctx.font = '900 14px "PingFang SC", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.strokeText('弹!', 0, -outerR - 6);
+        ctx.fillText('弹!', 0, -outerR - 6);
+      }
       ctx.restore();
     }
 
-    // Draw Echo Sprite PNG!
+    // Draw Echo Sprite PNG! (Zero ctx.filter — uses pre-baked element glow sprites!)
     const img = this.assets.echoes[e.echoId];
     ctx.save();
     ctx.translate(0, bob);
     if (e.staggerTimer > 0) {
       ctx.scale(1.12, 0.78);
     }
-    if (e.isShiny) {
-      ctx.filter = `hue-rotate(${Math.floor(timeSec * 150) % 360}deg) saturate(1.45) brightness(1.12)`;
-    } else if (e.echoId === 'prism' && e.prismElement === 'spectro') {
-      ctx.filter = 'sepia(0.55) saturate(1.7) brightness(1.12)';
-    } else if (e.echoId === 'prism' && e.prismElement === 'havoc') {
-      ctx.filter = 'hue-rotate(250deg) saturate(1.6)';
+    if (e.echoId === 'prism' && e.prismElement) {
+      vfx.drawGlow(ctx, e.prismElement === 'spectro' ? 'gold' : 'purple', 0, -drawSize * 0.42, drawSize * 0.65, 0.7);
     }
-    if (e.freezeTimer > 0) ctx.filter = 'hue-rotate(175deg) brightness(1.22)';
+    if (e.freezeTimer > 0) {
+      vfx.drawGlow(ctx, 'cyan', 0, -drawSize * 0.42, drawSize * 0.62, 0.65);
+    }
     ctx.drawImage(img, -drawSize / 2, -drawSize + 14, drawSize, drawSize);
-    ctx.filter = 'none';
+    if (e.freezeTimer > 0) {
+      ctx.fillStyle = 'rgba(125,211,252,0.32)';
+      ctx.beginPath();
+      ctx.arc(0, -drawSize * 0.42, drawSize * 0.36, 0, Math.PI * 2);
+      ctx.fill();
+    }
     if (e.hitFlash > 0) {
       ctx.fillStyle = 'rgba(255,255,255,0.45)';
       ctx.beginPath();
@@ -622,6 +960,32 @@ export class Renderer {
       ctx.fill();
     }
     ctx.restore();
+
+    // Spectro Frazzle rotating starburst sigil on main canvas (blazing holy crown at 10 stacks!)
+    if (e.frazzleStacks > 0) {
+      // Drawn inside entity-local ctx (translated to e.x, e.y)
+      // Wait: drawEchoEnemy receives ctx, e, timeSec — let's draw crisp starburst directly via inline path
+      const maxed = e.frazzleStacks >= 10;
+      const sr = (maxed ? 36 : 18 + e.frazzleStacks * 1.4) * (1 + Math.sin(timeSec * (maxed ? 12 : 7)) * 0.12);
+      ctx.save();
+      ctx.translate(0, -28);
+      ctx.rotate(timeSec * (maxed ? 2.4 : 1.1));
+      ctx.strokeStyle = maxed ? '#fef08a' : '#fde047';
+      ctx.fillStyle = maxed ? 'rgba(254,240,138,0.3)' : 'rgba(253,224,71,0.14)';
+      ctx.lineWidth = maxed ? 3 : 1.8;
+      ctx.beginPath();
+      const spk = maxed ? 8 : 4;
+      for (let k = 0; k < spk * 2; k++) {
+        const pr = k % 2 === 0 ? sr : sr * 0.36;
+        const a = (k * Math.PI) / spk;
+        if (k === 0) ctx.moveTo(Math.cos(a) * pr, Math.sin(a) * pr);
+        else ctx.lineTo(Math.cos(a) * pr, Math.sin(a) * pr);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
 
     // Overhead status tags: Lv.120 red badge, Shiny, Prism immunity, Frazzle stacks, Stagger!
     let topY = -drawSize + 4;
@@ -706,7 +1070,10 @@ export class Renderer {
   ): void {
     const isLeader = scene.leaderId === char;
     const spSet = this.assets.sprites[char];
-    const targetH = isLeader ? 106 : 90;
+    const skinId = char === 'phoebe' ? scene.phoebeSkinId : scene.phrolovaSkinId;
+    const isDefaultSkin = skinId === 'phoebe_default' || skinId === 'phrolova_default';
+    const skinImg = isDefaultSkin ? null : this.assets.skins[skinId];
+    const targetH = isLeader ? 108 : 92;
 
     for (const a of entity.afterimages) {
       const sp = spSet[a.view];
@@ -728,21 +1095,19 @@ export class Renderer {
     ctx.ellipse(0, 12, isLeader ? 26 : 21, 10, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    // Leader Stance Halo!
-    if (char === 'phoebe' && scene.phoebeStance !== 'none') {
-      ctx.strokeStyle = scene.phoebeStance === 'confession' ? '#38bdf8' : '#facc15';
-      ctx.lineWidth = 4;
-      ctx.beginPath();
-      ctx.ellipse(0, 10, 36, 15, 0, 0, Math.PI * 2);
-      ctx.stroke();
-    }
-    if (char === 'phrolova' && scene.phrolovaReincarnation) {
-      ctx.strokeStyle = '#ff2a55';
-      ctx.lineWidth = 4;
-      ctx.beginPath();
-      ctx.ellipse(0, 10, 36, 15, 0, 0, Math.PI * 2);
-      ctx.stroke();
-    }
+    // 3D tilted orbital starlight / musical rune halo!
+    scene.vfx.drawHeroOrbitalHalo(
+      ctx,
+      0,
+      0,
+      char,
+      scene.phoebeStance,
+      scene.phrolovaReincarnation,
+      scene.timeSec,
+      scene.beatPulse,
+      false,
+      char === 'phoebe' ? scene.phoebeHaloColor : scene.phrolovaHaloColor
+    );
     if (isLeader) {
       ctx.strokeStyle = 'rgba(255,255,255,0.75)';
       ctx.lineWidth = 2;
@@ -751,15 +1116,77 @@ export class Renderer {
       ctx.stroke();
     }
 
+    const hoverOff = char === 'phoebe' && scene.phoebeGliding ? -16 + Math.sin(scene.timeSec * 12) * 3 : 0;
+    if (char === 'phoebe' && scene.phoebeGliding) {
+      // Glowing flying golden broom-staff under Phoebe!
+      ctx.save();
+      ctx.translate(0, hoverOff + 6);
+      ctx.strokeStyle = scene.phoebeTrailColor ?? '#fde047';
+      ctx.lineWidth = 7;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(-42, 4);
+      ctx.lineTo(42, -4);
+      ctx.stroke();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+      ctx.restore();
+      scene.vfx.drawGlow(ctx, 'gold', 0, hoverOff + 4, 46, 0.75);
+    }
+
+    // 【大草帽绝对领域】golden protective shield ring when ready!
+    if (isLeader && scene.aegisReady) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(253, 224, 71, 0.78)';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(0, -34, 48, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Curved golden stamina arc beside Phoebe when gliding or recharging!
+    if (char === 'phoebe' && (scene.phoebeGliding || scene.phoebeStamina < 99)) {
+      const ratio = Math.max(0, Math.min(1, scene.phoebeStamina / 100));
+      ctx.save();
+      ctx.strokeStyle = 'rgba(0,0,0,0.45)';
+      ctx.lineWidth = 7;
+      ctx.beginPath();
+      ctx.arc(0, -28, 52, -0.75, 0.75);
+      ctx.stroke();
+      ctx.strokeStyle = ratio > 0.25 ? '#fde047' : '#ef4444';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(0, -28, 52, -0.75, -0.75 + ratio * 1.5);
+      ctx.stroke();
+      ctx.restore();
+    }
+
     if (entity.invulnTimer > 0 && Math.floor(scene.timeSec * 18) % 2 === 0) ctx.globalAlpha = 0.65;
-    ctx.translate(0, 12 + anim.hopY);
+    ctx.translate(0, 12 + anim.hopY + hoverOff);
     ctx.rotate(anim.tiltRad);
     ctx.scale(anim.flipX ? -anim.scaleX : anim.scaleX, anim.scaleY);
 
-    const sp = spSet[anim.view];
-    const dw = targetH * (sp.width / sp.height);
+    const sp = skinImg ?? spSet[anim.view];
+    const dw = targetH * (sp.width / Math.max(1, sp.height));
     ctx.drawImage(sp, -dw / 2, -targetH, dw, targetH);
     ctx.restore();
+
+    // Floating Mini Weapon Icon gently bobbing beside hero!
+    const wid = char === 'phoebe' ? scene.phoebeWeaponId : scene.phrolovaWeaponId;
+    if (wid) {
+      const wImg = this.assets.weapons[wid];
+      const wDef = WEAPON_CATALOG[wid];
+      const wx = entity.x + (char === 'phoebe' ? -42 : 42);
+      const wy = entity.y - 52 + hoverOff + Math.sin(scene.timeSec * 3.8 + (char === 'phoebe' ? 0 : 1.7)) * 6;
+      scene.vfx.drawGlow(ctx, wDef.rarity === 5 ? 'gold' : 'cyan', wx, wy, 24, 0.55);
+      ctx.save();
+      ctx.translate(wx, wy);
+      ctx.rotate(Math.sin(scene.timeSec * 2.1) * 0.14);
+      ctx.drawImage(wImg, -19, -19, 38, 38);
+      ctx.restore();
+    }
   }
 
   private drawProjectiles(ctx: CanvasRenderingContext2D, projs: ProjectileEntity[], camX: number, camY: number, viewW: number, viewH: number, timeSec: number): void {
@@ -768,7 +1195,12 @@ export class Renderer {
       ctx.save();
       ctx.translate(p.x, p.y);
       ctx.rotate(p.rot);
-      if (p.kind === 'starflare_heavy') {
+      if (p.kind === 'skewer_meteor') {
+        ctx.font = '34px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('🍢', 0, 0);
+      } else if (p.kind === 'starflare_heavy') {
         ctx.fillStyle = '#fde047';
         ctx.strokeStyle = '#b45309';
         ctx.lineWidth = 3;
@@ -807,6 +1239,29 @@ export class Renderer {
         ctx.arc(0, 0, p.radius, 0, Math.PI * 2);
         ctx.fill();
         ctx.stroke();
+      }
+      ctx.restore();
+    }
+  }
+
+  private drawProjectilesBloom(ctx: CanvasRenderingContext2D, projs: ProjectileEntity[], camX: number, camY: number, viewW: number, viewH: number): void {
+    for (const p of projs) {
+      if (p.x < camX - 50 || p.x > camX + viewW + 50 || p.y < camY - 50 || p.y > camY + viewH + 50) continue;
+      ctx.save();
+      ctx.translate(p.x, p.y);
+      ctx.rotate(p.rot);
+      if (p.kind === 'havoc_slash' || p.kind === 'echo_sword') {
+        ctx.strokeStyle = p.color;
+        ctx.lineWidth = 14;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.arc(0, 0, p.radius * 1.4, -0.95, 0.95);
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = p.parryable ? '#e879f9' : p.color;
+        ctx.beginPath();
+        ctx.arc(0, 0, p.radius * 1.35, 0, Math.PI * 2);
+        ctx.fill();
       }
       ctx.restore();
     }

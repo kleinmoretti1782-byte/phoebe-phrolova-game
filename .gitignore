@@ -14,8 +14,11 @@ Thumbs.db
 .env.local
 .env.*.local
 
-# Generated preview check & large raw source sheets
+# Generated preview check, Python bytecode & large raw source sheets
 scripts/_preview_check.png
 scripts/_preview_echoes.png
+scripts/_preview_v31.png
+__pycache__/
+*.pyc
 raw_asset/
 raw_assets/

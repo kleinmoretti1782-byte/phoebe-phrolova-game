@@ -4,10 +4,11 @@ export type GamePhase =
   | 'paused'
   | 'levelup'
   | 'loadout'
+  | 'guide'
   | 'victory'
   | 'gameover';
 
-export type GameMode = 'standard' | 'challenge' | 'endless';
+export type GameMode = 'standard' | 'challenge' | 'endless' | 'hologram_rush' | 'tower' | 'training' | 'tutorial';
 
 export type DifficultyId = 'casual' | 'inferno' | 'hologram';
 
@@ -84,6 +85,22 @@ export type SonataId = 'eternal_radiance' | 'midnight_veil' | 'moonlit_clouds';
 
 export type EchoStatKind = 'critRate' | 'critDmg' | 'spectroDmg' | 'havocDmg' | 'energyRegen';
 
+export type EchoSubStatKind =
+  | 'critRate'
+  | 'critDmg'
+  | 'spectroDmg'
+  | 'havocDmg'
+  | 'energyRegen'
+  | 'atkPct'
+  | 'flatDef'
+  | 'flatHp';
+
+export interface EchoSubStat {
+  kind: EchoSubStatKind;
+  val: number;
+  isPercent: boolean;
+}
+
 export interface EchoInstance {
   uid: string;
   id: EchoId;
@@ -93,6 +110,20 @@ export interface EchoInstance {
   mainStat: EchoStatKind;
   mainVal: number; // percent integer (e.g. 22 = +22%)
   sonata: SonataId;
+  subStats?: EchoSubStat[];
+  isDoubleCrit?: boolean; // both critRate + critDmg rolled -> rainbow gold card!
+  isBadRoll?: boolean; // >= 2 flatDef/flatHp -> Phrolova roast!
+}
+
+export interface HeroStatSummary {
+  critRate: number; // percent 0..100
+  critDmg: number; // percent e.g. 165
+  spectroDmg: number; // percent e.g. 120
+  havocDmg: number; // percent e.g. 100
+  energyRegen: number; // percent e.g. 100
+  atkPct: number; // bonus percent e.g. 12
+  flatDef: number;
+  bonusHp: number;
 }
 
 export interface SonataBonusSummary {
@@ -150,7 +181,20 @@ export type UpgradeMetaphorId =
   | 'moonlit_blessing'
   | 'mimic_fortune'
   | 'red_hunter'
-  | 'golden_ring';
+  | 'golden_ring'
+  // v3.1 Milestone 2: 12 Golden Skill Metamorphosis Evolutions!
+  | 'triple_prism'
+  | 'roaming_sanctuary'
+  | 'radiant_railgun'
+  | 'frazzle_detonation'
+  | 'skewer_eucharist'
+  | 'strawhat_aegis'
+  | 'trio_hecate'
+  | 'lily_chain'
+  | 'perpetual_tuner'
+  | 'finale_vortex'
+  | 'deadpan_dread'
+  | 'blood_encore';
 
 export interface UpgradeChoice {
   id: UpgradeMetaphorId;
@@ -163,6 +207,7 @@ export interface UpgradeChoice {
   description: string;
   tradeoff?: string;
   flavor: string;
+  isMetamorphosis?: boolean;
 }
 
 export interface BanterEntry {
@@ -207,6 +252,8 @@ export interface ConcertoSplash {
   maxTtl: number;
 }
 
+export type VfxQuality = 'ultra' | 'standard' | 'performance';
+
 export interface GameSettings {
   forgivingBeat: boolean;
   audioOffsetMs: number;
@@ -215,6 +262,8 @@ export interface GameSettings {
   muted: boolean;
   showDamageNumbers: boolean;
   screenShake: boolean;
+  showComboHints: boolean;
+  vfxQuality: VfxQuality;
 }
 
 export interface MetaUpgrades {
@@ -226,13 +275,90 @@ export interface MetaUpgrades {
   critPower: number;
 }
 
+export type WeaponId =
+  | 'luminous_hymn'
+  | 'radiant_bbq_skewer'
+  | 'oceans_gift'
+  | 'lethean_elegy'
+  | 'stringmaster'
+  | 'augment';
+
+export type SkinId =
+  | 'phoebe_default'
+  | 'phoebe_sacred_praise'
+  | 'phoebe_starry_concerto'
+  | 'phoebe_woodland_afternoon'
+  | 'phrolova_default'
+  | 'phrolova_white_symphony'
+  | 'phrolova_night_shadow'
+  | 'phrolova_crimson_ivory';
+
+export interface GachaPullResult {
+  kind: 'weapon' | 'skin';
+  id: string;
+  name: string;
+  rarity: 4 | 5;
+  isNew: boolean;
+  refineLevel?: number;
+  overflowAstrite?: number;
+  overflowTuners?: number;
+}
+
+export interface DpsSample {
+  t: number;
+  dps: number;
+  marker?: 'lib' | 'boss';
+}
+
+export interface DamageBreakdown {
+  phoebe: number;
+  phrolova: number;
+  hecate: number;
+  echo: number;
+  reaction: number;
+}
+
+export interface CumulativeStats {
+  parries: number;
+  dodges: number;
+  staggers: number;
+  doubleCrits: number;
+  badRolls: number;
+  fusions: number;
+  skewers: number;
+  echoesAbsorbed: number;
+  clears: number;
+  hecateKills: number;
+  maxStyleS: boolean;
+  fourParryStreak: number;
+}
+
 export interface MetaSave {
+  schemaVersion: number;
+  hasCompletedTutorial: boolean;
   tickets: number;
+  astrite: number;
+  v31GiftClaimed: boolean;
+  bonusTuners: number;
+  pity4: number;
+  pity5: number;
+  totalPulls: number;
+  weapons: Partial<Record<WeaponId, number>>;
+  equippedWeapons: { phoebe: WeaponId | null; phrolova: WeaponId | null };
+  unlockedSkins: SkinId[];
+  equippedSkins: { phoebe: SkinId; phrolova: SkinId };
+  unlockedAchievements: string[];
+  claimedAchievements: string[];
+  cumulativeStats: CumulativeStats;
   totalRuns: number;
   totalKills: number;
   bestSurvivalSec: number;
   bestStyleRank: StyleRank;
   hologramClears: number;
+  hologramBestStars: number;
+  hologramBestTimeSec: number;
+  towerBestFloor: number;
+  towerBestStars: number;
   redMobKills: number;
   upgrades: MetaUpgrades;
   discoveredEchoes: EchoId[];
@@ -280,9 +406,25 @@ export interface RunSummary {
   defeatedBosses: Array<'sentry_construct' | 'dragon_of_dirge' | 'nightmare_hecate'>;
   title: string;
   commentary: string;
+  // Skin & Weapon visuals for live Concerto splash & Collector Poster
+  phoebeSkinId?: SkinId;
+  phrolovaSkinId?: SkinId;
   phoebeEmote: EmoteIndex;
   phrolovaEmote: EmoteIndex;
   hologramEmblem: boolean;
+  hologramStars?: number;
+  exactTimeSec?: number;
+  towerFloor?: number;
+  towerStars?: number;
+  pickedMetamorphNames?: string[];
+  astriteEarned: number;
+  dpsSamples: DpsSample[];
+  peakDps: number;
+  damageBreakdown: DamageBreakdown;
+  parryAttempts: number;
+  equippedPhoebeWeapon: { id: WeaponId; refine: number } | null;
+  equippedPhrolovaWeapon: { id: WeaponId; refine: number } | null;
+  newlyUnlockedAchievements: string[];
 }
 
 export interface RadarDot {
@@ -315,9 +457,15 @@ export interface HudSnapshot {
   phoebeStance: PhoebeStance;
   phoebeSkillCd: number;
   phoebeMirrorActive: boolean;
+  phoebeMirrorCount: number;
   phoebeLibCd: number;
   phoebeLibMaxCd: number;
   phoebeHeavyReady: boolean;
+  phoebeGliding: boolean;
+  phoebeStamina: number; // 0..100
+  grappleReady: boolean;
+  grappleLockedBoss: boolean;
+  aegisReady: boolean;
   // Phrolova circuit
   phrolovaNotes: PhrolovaNoteType[]; // max 6
   phrolovaAftersound: number; // 余响 stacks
@@ -332,15 +480,48 @@ export interface HudSnapshot {
   dodgeCdRatio: number; // 0..1
   dodgeCounterReady: boolean;
   timeFreezeActive: boolean;
-  // Echo Loadout (12 COST)
+  // Echo Loadout (12 COST) & Tuning/Fusion
   echoSkillCd: number;
   echoSkillMaxCd: number;
   echoCostUsed: number;
   echoCostMax: number;
+  tuners: number;
   equippedEchoes: EchoInstance[];
   echoInventory: EchoInstance[];
   activeSonatas: SonataBonusSummary[];
+  heroStats: HeroStatSummary;
   nearbyEchoDropName: string | null;
+  hasTunableGoldEcho: boolean;
+  showComboHints: boolean;
+  comboHintText: string | null;
+  dodgeCooldownSec: number;
+  grappleCooldownSec: number;
+  tutorialActive: boolean;
+  tutorialSteps: boolean[];
+  tutorialCompleteBanner: boolean;
+  // Intermission Skewer Rest Station (2:00 / 4:00)
+  intermissionActive: boolean;
+  intermissionSec: number;
+  intermissionNextStage: BiomeStage;
+  lastTuneFeedback: { id: number; kind: 'double_crit' | 'bad' | 'normal'; text: string } | null;
+  // v3.1 Milestone 4: Hologram Rush / Reverse Tower / Training Arena snapshots
+  hologramStars: number;
+  hologramBossIndex: number;
+  hologramInterludeSec: number;
+  towerFloor: number;
+  towerTotalStars: number;
+  towerAffixName: string;
+  towerAffixDesc: string;
+  towerFloorTimeSec: number;
+  towerChoosingDoor: boolean;
+  towerIsBossFloor: boolean;
+  trainingFlags: { infiniteHp: boolean; infiniteEnergy: boolean; fullConcerto: boolean; zeroEchoCd: boolean };
+  dummyActive: boolean;
+  dummyDps3s: number;
+  dummyPeakDps: number;
+  dummyTotalDmg: number;
+  hecateDrillActive: boolean;
+  drillParryStreak: number;
   // Combat & Style
   styleRank: StyleRank;
   styleProgress: number;
@@ -357,6 +538,9 @@ export interface HudSnapshot {
   beatPhase: number;
   beatIndex: number;
   // Emotes & Toasts
+  // Skin & Weapon visuals for live Concerto splash & Collector Poster
+  phoebeSkinId?: SkinId;
+  phrolovaSkinId?: SkinId;
   phoebeEmote: EmoteIndex;
   phrolovaEmote: EmoteIndex;
   phoebeBanter: BanterEntry | null;

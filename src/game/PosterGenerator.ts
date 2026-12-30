@@ -1,5 +1,6 @@
 import type { LoadedAssets } from '../engine/AssetLoader';
 import { ECHO_DEFS } from './EchoSystem';
+import { WEAPON_DEFS } from './GachaDataBank';
 import type { RunSummary } from './types';
 
 function fmtTime(sec: number): string {
@@ -24,71 +25,101 @@ export function generateSharePosterDataUrl(summary: RunSummary, assets: LoadedAs
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, W, H);
 
-  ctx.strokeStyle = INK;
-  ctx.lineWidth = 8;
+  ctx.strokeStyle = summary.hologramEmblem ? '#ca8a04' : INK;
+  ctx.lineWidth = 10;
   ctx.beginPath();
   ctx.roundRect(24, 24, W - 48, H - 48, 32);
   ctx.stroke();
 
   ctx.textAlign = 'center';
-  ctx.fillStyle = summary.hologramEmblem ? '#b45309' : '#e11d48';
+  ctx.fillStyle = summary.mode === 'hologram_rush' ? '#b45309' : summary.hologramEmblem ? '#b45309' : '#e11d48';
   ctx.font = '900 22px "PingFang SC", sans-serif';
-  ctx.fillText(summary.hologramEmblem ? '👑 野餐协奏周刊 · 全息6金章特辑 👑' : '✦ 鸣潮声骸觉醒 · v3.0 战绩纪念卡 ✦', W / 2, 82);
+  const headerText =
+    summary.mode === 'hologram_rush'
+      ? `👑 全息战略六阶 · ${summary.hologramStars ?? 0}★ 速通金卡 (${(summary.exactTimeSec ?? summary.survivalSec).toFixed(2)}s) 👑`
+      : summary.mode === 'tower'
+        ? `🗼 逆境深塔 · 第 ${summary.towerFloor ?? 1} 层 · ${summary.towerStars ?? 0}★ 纪念卡 🗼`
+        : summary.hologramEmblem
+          ? '👑 圣光与终末的狂想曲 · v3.1 典藏金卡 👑'
+          : '✦ 圣光与终末的狂想曲 · v3.1 典藏战绩卡 ✦';
+  ctx.fillText(headerText, W / 2, 76);
 
   ctx.fillStyle = INK;
-  ctx.font = '900 44px "PingFang SC", sans-serif';
-  ctx.fillText('菲比啾比 & 弗诺诺', W / 2, 138);
+  ctx.font = '900 42px "PingFang SC", sans-serif';
+  ctx.fillText('菲比啾比 & 弗诺诺', W / 2, 130);
 
   // Title + Red-Name badge
   ctx.fillStyle = '#fde047';
   ctx.strokeStyle = INK;
   ctx.lineWidth = 5;
   ctx.beginPath();
-  ctx.roundRect(96, 180, W - 192, 74, 20);
+  ctx.roundRect(88, 162, W - 176, 68, 20);
   ctx.fill();
   ctx.stroke();
   ctx.fillStyle = INK;
-  ctx.font = '900 32px "PingFang SC", sans-serif';
-  ctx.fillText(`「${summary.title}」${summary.redMobsKilled > 0 ? ' · 屠红名战神' : ''}`, W / 2, 228);
+  ctx.font = '900 30px "PingFang SC", sans-serif';
+  ctx.fillText(`「${summary.title}」${summary.redMobsKilled > 0 ? ' · 屠红名' : ''}`, W / 2, 207);
 
-  // Dual Emotes
-  const drawCard = (cx: number, char: 'phoebe' | 'phrolova', em: 0 | 1 | 2 | 3 | 4 | 5, bgCol: string, label: string) => {
+  // Dual Emotes + Equipped Weapon Transparent PNG!
+  const drawCard = (cx: number, char: 'phoebe' | 'phrolova', em: 0 | 1 | 2 | 3 | 4 | 5, bgCol: string, label: string, weap: { id: keyof typeof WEAPON_DEFS; refine: number } | null) => {
     ctx.fillStyle = '#fffcf5';
     ctx.strokeStyle = INK;
     ctx.lineWidth = 5;
     ctx.beginPath();
-    ctx.roundRect(cx - 165, 286, 330, 250, 26);
+    ctx.roundRect(cx - 175, 256, 350, 260, 26);
     ctx.fill();
     ctx.stroke();
     ctx.fillStyle = bgCol;
     ctx.beginPath();
-    ctx.arc(cx, 402, 88, 0, Math.PI * 2);
+    ctx.arc(cx, 366, 82, 0, Math.PI * 2);
     ctx.fill();
-    if (assets) ctx.drawImage(assets.emotes[char][em], cx - 104, 298, 208, 208);
+    if (assets) {
+      const sid = char === 'phoebe' ? summary.phoebeSkinId : summary.phrolovaSkinId;
+      const isDef = !sid || sid === 'phoebe_default' || sid === 'phrolova_default';
+      if (isDef) {
+        ctx.drawImage(assets.emotes[char][em], cx - 96, 270, 192, 192);
+      } else {
+        ctx.drawImage(assets.skins[sid!], cx - 72, 264, 144, 190);
+      }
+    }
+    if (weap && assets) {
+      ctx.drawImage(assets.weapons[weap.id], cx + 82, 272, 74, 74);
+    }
     ctx.fillStyle = INK;
-    ctx.font = '900 22px "PingFang SC", sans-serif';
-    ctx.fillText(label, cx, 520);
+    ctx.font = '900 21px "PingFang SC", sans-serif';
+    ctx.fillText(label, cx, 476);
+    if (weap) {
+      ctx.fillStyle = '#b45309';
+      ctx.font = '900 17px "PingFang SC", sans-serif';
+      ctx.fillText(`${WEAPON_DEFS[weap.id].name} R${weap.refine}`, cx, 502);
+    }
   };
-  drawCard(255, 'phoebe', summary.phoebeEmote, 'rgba(110,155,232,0.22)', '菲比 · 衍射');
-  drawCard(645, 'phrolova', summary.phrolovaEmote, 'rgba(201,67,86,0.2)', '弗洛洛 · 湮灭');
+  drawCard(255, 'phoebe', summary.phoebeEmote, 'rgba(110,155,232,0.22)', '菲比 · 衍射', summary.equippedPhoebeWeapon);
+  drawCard(645, 'phrolova', summary.phrolovaEmote, 'rgba(201,67,86,0.2)', '弗洛洛 · 湮灭', summary.equippedPhrolovaWeapon);
 
   // Commentary
   ctx.fillStyle = '#fff';
   ctx.strokeStyle = INK;
   ctx.lineWidth = 4;
   ctx.beginPath();
-  ctx.roundRect(72, 562, W - 144, 68, 18);
+  ctx.roundRect(72, 540, W - 144, 60, 18);
   ctx.fill();
   ctx.stroke();
   ctx.fillStyle = INK;
-  ctx.font = '700 20px "PingFang SC", sans-serif';
-  ctx.fillText(summary.commentary, W / 2, 603);
+  ctx.font = '700 19px "PingFang SC", sans-serif';
+  ctx.fillText(summary.commentary, W / 2, 576);
+
+  if (summary.mode === 'hologram_rush' && summary.pickedMetamorphNames && summary.pickedMetamorphNames.length > 0) {
+    ctx.fillStyle = '#92400e';
+    ctx.font = '900 17px "PingFang SC", sans-serif';
+    ctx.fillText(`心象蜕变：${summary.pickedMetamorphNames.join(' · ')}`, W / 2, 626);
+  }
 
   // 4 Key Stats
   const stats = [
-    { label: '存活时长', value: fmtTime(summary.survivalSec), sub: `评级 ${summary.bestStyleRank}` },
+    { label: '时长 / 评级', value: `${fmtTime(summary.survivalSec)}`, sub: `最高 ${summary.bestStyleRank}` },
     { label: '逆势回击', value: String(summary.parryCount), sub: `破韧 ${summary.staggerCount}` },
-    { label: '极限闪避', value: String(summary.perfectDodges), sub: `变奏 ${summary.concertoSwitches}` },
+    { label: '峰值 DPS', value: String(Math.round(summary.peakDps)), sub: `闪避 ${summary.perfectDodges}` },
     { label: '屠红名 / 异相', value: `${summary.redMobsKilled} / ${summary.shinyAbsorbed}`, sub: `击杀 ${summary.kills}` },
   ];
   const sw = 182;
@@ -99,77 +130,83 @@ export function generateSharePosterDataUrl(summary: RunSummary, assets: LoadedAs
     ctx.strokeStyle = INK;
     ctx.lineWidth = 4;
     ctx.beginPath();
-    ctx.roundRect(x, 660, sw, 110, 18);
+    ctx.roundRect(x, 650, sw, 108, 18);
     ctx.fill();
     ctx.stroke();
     ctx.fillStyle = '#76584a';
     ctx.font = '700 16px "PingFang SC", sans-serif';
-    ctx.fillText(st.label, x + sw / 2, 690);
+    ctx.fillText(st.label, x + sw / 2, 680);
     ctx.fillStyle = '#c94356';
-    ctx.font = '900 32px "PingFang SC", sans-serif';
-    ctx.fillText(st.value, x + sw / 2, 730);
+    ctx.font = '900 30px "PingFang SC", sans-serif';
+    ctx.fillText(st.value, x + sw / 2, 718);
     ctx.fillStyle = '#76584a';
     ctx.font = '700 14px "PingFang SC", sans-serif';
-    ctx.fillText(st.sub, x + sw / 2, 756);
+    ctx.fillText(st.sub, x + sw / 2, 744);
   });
 
-  // Main 12-COST Echo Showcase + Active Sonatas
-  ctx.fillStyle = '#fef9c3';
-  ctx.strokeStyle = INK;
-  ctx.lineWidth = 4;
+  // Main Echo Showcase (highlights double-crit!)
+  ctx.fillStyle = summary.mainEcho?.isDoubleCrit ? '#fef08a' : '#fef9c3';
+  ctx.strokeStyle = summary.mainEcho?.isDoubleCrit ? '#ca8a04' : INK;
+  ctx.lineWidth = 5;
   ctx.beginPath();
-  ctx.roundRect(72, 804, W - 144, 150, 22);
+  ctx.roundRect(72, 790, W - 144, 150, 22);
   ctx.fill();
   ctx.stroke();
   if (summary.mainEcho && assets) {
-    ctx.drawImage(assets.echoes[summary.mainEcho.id], 106, 822, 112, 112);
+    ctx.drawImage(assets.echoes[summary.mainEcho.id], 106, 808, 112, 112);
     ctx.textAlign = 'left';
     ctx.fillStyle = INK;
     ctx.font = '900 24px "PingFang SC", sans-serif';
-    ctx.fillText(`主声骸：${summary.mainEcho.shiny ? '🌈 异相·' : ''}${ECHO_DEFS[summary.mainEcho.id].name} (${summary.mainEcho.cost}C)`, 240, 862);
-    const sonataText = summary.activeSonatas.filter((s) => s.twoPc).map((s) => `${s.name} ${s.fivePc ? '5件套' : '2件套'}`).join('  |  ') || '未激活合鸣套装';
+    ctx.fillText(`主声骸：${summary.mainEcho.isDoubleCrit ? '🌈双暴极品 ' : summary.mainEcho.shiny ? '🌈 异相·' : ''}${ECHO_DEFS[summary.mainEcho.id].name} (${summary.mainEcho.cost}C)`, 240, 848);
+    const sonataText = summary.activeSonatas.filter((s) => s.twoPc).map((s) => `${s.name} ${s.fivePc ? '5件套' : '2件套'}`).join('  |  ') || '散件搭配';
     ctx.fillStyle = '#9f1239';
     ctx.font = '700 19px "PingFang SC", sans-serif';
-    ctx.fillText(`激活合鸣：${sonataText}`, 240, 908);
+    ctx.fillText(`激活合鸣：${sonataText}`, 240, 894);
   } else {
     ctx.fillStyle = INK;
     ctx.font = '900 22px "PingFang SC", sans-serif';
-    ctx.fillText('未装备主声骸', W / 2, 886);
+    ctx.fillText('未装备主声骸', W / 2, 872);
   }
 
-  // Damage share bar
+  // 5-Way Damage Share Bar
   ctx.textAlign = 'center';
-  const total = Math.max(1, summary.phoebeDamage + summary.phrolovaDamage + summary.echoDamage);
-  const pPct = Math.round((summary.phoebeDamage / total) * 100);
-  const ePct = Math.round((summary.echoDamage / total) * 100);
-  const rPct = Math.max(0, 100 - pPct - ePct);
+  const bd = summary.damageBreakdown;
+  const total = Math.max(1, bd.phoebe + bd.phrolova + bd.hecate + bd.echo + bd.reaction);
+  const segs = [
+    { v: bd.phoebe, col: '#6e9be8', label: '菲比' },
+    { v: bd.phrolova, col: '#e11d48', label: '弗洛洛' },
+    { v: bd.hecate, col: '#ff2a55', label: '赫卡忒' },
+    { v: bd.echo, col: '#a855f7', label: '声骸' },
+    { v: bd.reaction, col: '#facc15', label: '引爆' },
+  ];
   ctx.fillStyle = INK;
-  ctx.font = '900 20px "PingFang SC", sans-serif';
-  ctx.fillText(`伤害占比：菲比 ${pPct}% · 声骸 ${ePct}% · 弗洛洛 ${rPct}%`, W / 2, 1002);
+  ctx.font = '900 19px "PingFang SC", sans-serif';
+  ctx.fillText(segs.map((s) => `${s.label} ${Math.round((s.v / total) * 100)}%`).join(' · '), W / 2, 990);
 
   ctx.save();
   ctx.beginPath();
-  ctx.roundRect(76, 1020, W - 152, 28, 12);
+  ctx.roundRect(76, 1008, W - 152, 30, 12);
   ctx.clip();
-  ctx.fillStyle = '#6e9be8';
-  ctx.fillRect(76, 1020, (W - 152) * (pPct / 100), 28);
-  ctx.fillStyle = '#a855f7';
-  ctx.fillRect(76 + (W - 152) * (pPct / 100), 1020, (W - 152) * (ePct / 100), 28);
-  ctx.fillStyle = '#c94356';
-  ctx.fillRect(76 + (W - 152) * ((pPct + ePct) / 100), 1020, (W - 152) * (rPct / 100), 28);
+  let curX = 76;
+  for (const s of segs) {
+    const w = (W - 152) * (s.v / total);
+    ctx.fillStyle = s.col;
+    ctx.fillRect(curX, 1008, w + 1, 30);
+    curX += w;
+  }
   ctx.restore();
   ctx.strokeStyle = INK;
   ctx.lineWidth = 4;
   ctx.beginPath();
-  ctx.roundRect(76, 1020, W - 152, 28, 12);
+  ctx.roundRect(76, 1008, W - 152, 30, 12);
   ctx.stroke();
 
   ctx.fillStyle = INK;
   ctx.font = '900 22px monospace';
-  ctx.fillText(`SEED: ${summary.seed}`, W / 2, 1110);
+  ctx.fillText(`SEED: ${summary.seed}  ·  星声 +${summary.astriteEarned}`, W / 2, 1106);
   ctx.fillStyle = '#76584a';
   ctx.font = '700 16px "PingFang SC", sans-serif';
-  ctx.fillText('打开同种子挑战链接即可体验完全一致的声骸波次！', W / 2, 1142);
+  ctx.fillText('《圣光与终末的狂想曲》v3.1 典藏版纪念海报', W / 2, 1140);
 
   return canvas.toDataURL('image/png');
 }

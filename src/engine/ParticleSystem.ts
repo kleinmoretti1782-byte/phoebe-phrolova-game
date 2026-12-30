@@ -1,6 +1,7 @@
 export type ParticleShape = 'circle' | 'spark' | 'petal' | 'note' | 'ring' | 'flame' | 'heart' | 'star';
 
 export interface Particle {
+  active: boolean;
   x: number;
   y: number;
   vx: number;
@@ -48,10 +49,32 @@ export class ParticleSystem {
     kind: 'sakura' | 'lily' | 'sparkle';
   }> = [];
 
-  private readonly maxParticles = 620;
-  private readonly maxTexts = 95;
+  private readonly maxParticles = 480;
+  private readonly maxTexts = 85;
+  private poolCursor = 0;
 
   constructor(worldW: number, worldH: number) {
+    // Pre-allocate fixed particle object pool (zero GC churn on Liberation/explosions!)
+    for (let i = 0; i < this.maxParticles; i++) {
+      this.particles.push({
+        active: false,
+        x: 0,
+        y: 0,
+        vx: 0,
+        vy: 0,
+        size: 0,
+        endSize: 0,
+        color: '#fff',
+        alpha: 0,
+        life: 0,
+        maxLife: 1,
+        rotation: 0,
+        rotSpeed: 0,
+        gravity: 0,
+        drag: 0.92,
+        shape: 'circle',
+      });
+    }
     // Seed drifting cherry blossoms & crimson spider lily petals across the meadow
     for (let i = 0; i < 65; i++) {
       const kind = i % 5 === 0 ? 'lily' : i % 7 === 0 ? 'sparkle' : 'sakura';
@@ -72,15 +95,33 @@ export class ParticleSystem {
   }
 
   clear(): void {
-    this.particles.length = 0;
+    for (let i = 0; i < this.maxParticles; i++) {
+      this.particles[i].active = false;
+    }
+    this.poolCursor = 0;
     this.floatingTexts.length = 0;
   }
 
-  emit(p: Omit<Particle, 'life'>): void {
-    if (this.particles.length >= this.maxParticles) {
-      this.particles.shift();
-    }
-    this.particles.push({ ...p, life: p.maxLife });
+  emit(p: Omit<Particle, 'life' | 'active'>): void {
+    const slot = this.particles[this.poolCursor];
+    this.poolCursor = (this.poolCursor + 1) % this.maxParticles;
+    slot.active = true;
+    slot.x = p.x;
+    slot.y = p.y;
+    slot.vx = p.vx;
+    slot.vy = p.vy;
+    slot.size = p.size;
+    slot.endSize = p.endSize;
+    slot.color = p.color;
+    slot.alpha = p.alpha;
+    slot.life = p.maxLife;
+    slot.maxLife = p.maxLife;
+    slot.rotation = p.rotation;
+    slot.rotSpeed = p.rotSpeed;
+    slot.gravity = p.gravity;
+    slot.drag = p.drag;
+    slot.shape = p.shape;
+    slot.screenSpace = p.screenSpace;
   }
 
   burst(
@@ -99,13 +140,14 @@ export class ParticleSystem {
       gravity?: number;
     }
   ): void {
+    const capped = Math.min(count, 24);
     const sMin = opts.speedMin ?? 50;
     const sMax = opts.speedMax ?? 210;
     const szMin = opts.sizeMin ?? 4;
     const szMax = opts.sizeMax ?? 9;
     const lMin = opts.lifeMin ?? 0.25;
     const lMax = opts.lifeMax ?? 0.6;
-    for (let i = 0; i < count; i++) {
+    for (let i = 0; i < capped; i++) {
       const ang = Math.random() * Math.PI * 2;
       const spd = sMin + Math.random() * (sMax - sMin);
       const life = lMin + Math.random() * (lMax - lMin);
@@ -168,15 +210,17 @@ export class ParticleSystem {
   }
 
   update(dt: number, worldW: number, worldH: number, timeSec: number): void {
-    for (let i = this.particles.length - 1; i >= 0; i--) {
+    for (let i = 0; i < this.maxParticles; i++) {
       const p = this.particles[i];
+      if (!p.active) continue;
       p.life -= dt;
       if (p.life <= 0) {
-        this.particles.splice(i, 1);
+        p.active = false;
         continue;
       }
-      p.vx *= Math.pow(p.drag, dt * 60);
-      p.vy *= Math.pow(p.drag, dt * 60);
+      const dPow = Math.pow(p.drag, dt * 60);
+      p.vx *= dPow;
+      p.vy *= dPow;
       p.vy += p.gravity * dt;
       p.x += p.vx * dt;
       p.y += p.vy * dt;
@@ -205,8 +249,9 @@ export class ParticleSystem {
   }
 
   render(ctx: CanvasRenderingContext2D): void {
-    for (let i = 0; i < this.particles.length; i++) {
+    for (let i = 0; i < this.maxParticles; i++) {
       const p = this.particles[i];
+      if (!p.active) continue;
       const t = 1 - p.life / p.maxLife;
       const curSize = p.size + (p.endSize - p.size) * t;
       const alpha = p.alpha * (1 - t);

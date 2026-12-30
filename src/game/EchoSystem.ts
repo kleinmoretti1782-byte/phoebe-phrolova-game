@@ -7,6 +7,8 @@ import {
   type EchoInstance,
   type EchoRarity,
   type EchoStatKind,
+  type EchoSubStat,
+  type EchoSubStatKind,
   type SonataBonusSummary,
   type SonataId,
 } from './types';
@@ -154,6 +156,93 @@ export const STAT_LABELS: Record<EchoStatKind, string> = {
   energyRegen: '共鸣效率',
 };
 
+export const SUBSTAT_LABELS: Record<EchoSubStatKind, string> = {
+  critRate: '暴击率',
+  critDmg: '暴击伤害',
+  spectroDmg: '衍射增伤',
+  havocDmg: '湮灭增伤',
+  energyRegen: '共鸣效率',
+  atkPct: '攻击力',
+  flatDef: '小防御',
+  flatHp: '小生命',
+};
+
+export const BAD_ROLL_ROASTS: string[] = [
+  '“防御力拉满，准备站着挨打到明年吗？”',
+  '“恭喜获得纯肉装主C，Boss 打你都嫌费力。”',
+  '“两条小生命……这是在给怪做慈善吗？”',
+  '“把调谐器喂给史莱姆都比这响。”',
+];
+
+export const DOUBLE_CRIT_CHEERS: string[] = [
+  '“哇！双暴毕业！！菲比今晚请吃十串！”',
+  '“七彩金框闪瞎眼！这下真成全息6战神了！”',
+];
+
+const SUBSTAT_SPECS: Array<{ kind: EchoSubStatKind; min: number; max: number; isPercent: boolean; weight: number }> = [
+  { kind: 'critRate', min: 6, max: 11, isPercent: true, weight: 1.0 },
+  { kind: 'critDmg', min: 12, max: 22, isPercent: true, weight: 1.0 },
+  { kind: 'spectroDmg', min: 8, max: 14, isPercent: true, weight: 1.05 },
+  { kind: 'havocDmg', min: 8, max: 14, isPercent: true, weight: 1.05 },
+  { kind: 'energyRegen', min: 8, max: 13, isPercent: true, weight: 1.0 },
+  { kind: 'atkPct', min: 7, max: 13, isPercent: true, weight: 1.15 },
+  { kind: 'flatDef', min: 40, max: 75, isPercent: false, weight: 1.45 },
+  { kind: 'flatHp', min: 320, max: 640, isPercent: false, weight: 1.45 },
+];
+
+export function tuneEchoInstance(echo: EchoInstance, rng: SeededRNG): {
+  tuned: EchoInstance;
+  subStats: EchoSubStat[];
+  isDoubleCrit: boolean;
+  isBadRoll: boolean;
+} {
+  const pool = [...SUBSTAT_SPECS];
+  const rolled: EchoSubStat[] = [];
+  for (let i = 0; i < 3 && pool.length > 0; i++) {
+    const totalW = pool.reduce((a, b) => a + b.weight, 0);
+    let r = rng.next() * totalW;
+    let pickIdx = 0;
+    for (let k = 0; k < pool.length; k++) {
+      r -= pool[k].weight;
+      if (r <= 0) { pickIdx = k; break; }
+    }
+    const spec = pool.splice(pickIdx, 1)[0];
+    const val = Math.round(spec.min + rng.next() * (spec.max - spec.min));
+    rolled.push({ kind: spec.kind, val, isPercent: spec.isPercent });
+  }
+  const hasCritRate = rolled.some((s) => s.kind === 'critRate');
+  const hasCritDmg = rolled.some((s) => s.kind === 'critDmg');
+  const badCount = rolled.filter((s) => s.kind === 'flatDef' || s.kind === 'flatHp').length;
+  const isDoubleCrit = hasCritRate && hasCritDmg;
+  const isBadRoll = !isDoubleCrit && badCount >= 2;
+
+  return {
+    tuned: {
+      ...echo,
+      subStats: rolled,
+      isDoubleCrit,
+      isBadRoll,
+    },
+    subStats: rolled,
+    isDoubleCrit,
+    isBadRoll,
+  };
+}
+
+/**
+ * 5-to-1 Echo Fusion Furnace: high chance for 4C Boss Echoes & Shiny Echoes!
+ */
+export function fuseEchoesToNew(rng: SeededRNG): EchoInstance {
+  const bossIds: EchoId[] = ['sentry_construct', 'dragon_of_dirge', 'nightmare_hecate'];
+  const eliteIds: EchoId[] = ['cuddle_wuddle', 'diurnus_knight'];
+  const mobIds: EchoId[] = ['gulpuff', 'chest_mimic', 'prism', 'hoartoise'];
+  const roll = rng.next();
+  const id = roll < 0.55 ? rng.pick(bossIds) : roll < 0.9 ? rng.pick(eliteIds) : rng.pick(mobIds);
+  const shiny = rng.chance(0.22);
+  const forceGold = rng.chance(0.78);
+  return rollEchoInstance(id, rng, { shiny, forceGold });
+}
+
 export const ALL_ECHO_IDS = Object.keys(ECHO_DEFS) as EchoId[];
 
 let uidSeq = 1;
@@ -200,16 +289,16 @@ export function rollEchoInstance(
   };
 }
 
-export function createStarterEchoes(): EchoInstance[] {
-  return [
+export function createStarterEchoes(richDebug = false): EchoInstance[] {
+  const base: EchoInstance[] = [
     {
       uid: 'starter_diurnus',
       id: 'diurnus_knight',
       cost: 3,
-      rarity: 'purple',
+      rarity: 'gold',
       shiny: false,
       mainStat: 'spectroDmg',
-      mainVal: 22,
+      mainVal: 26,
       sonata: 'eternal_radiance',
     },
     {
@@ -233,6 +322,18 @@ export function createStarterEchoes(): EchoInstance[] {
       sonata: 'midnight_veil',
     },
   ];
+  if (richDebug) {
+    base.push(
+      { uid: 'dbg_hecate', id: 'nightmare_hecate', cost: 4, rarity: 'gold', shiny: false, mainStat: 'critRate', mainVal: 22, sonata: 'midnight_veil' },
+      { uid: 'dbg_s1', id: 'gulpuff', cost: 1, rarity: 'blue', shiny: false, mainStat: 'energyRegen', mainVal: 12, sonata: 'moonlit_clouds' },
+      { uid: 'dbg_s2', id: 'hoartoise', cost: 1, rarity: 'blue', shiny: false, mainStat: 'havocDmg', mainVal: 11, sonata: 'moonlit_clouds' },
+      { uid: 'dbg_s3', id: 'prism', cost: 1, rarity: 'purple', shiny: false, mainStat: 'spectroDmg', mainVal: 16, sonata: 'eternal_radiance' },
+      { uid: 'dbg_s4', id: 'chest_mimic', cost: 1, rarity: 'blue', shiny: false, mainStat: 'critDmg', mainVal: 20, sonata: 'midnight_veil' },
+      { uid: 'dbg_s5', id: 'cuddle_wuddle', cost: 3, rarity: 'purple', shiny: false, mainStat: 'havocDmg', mainVal: 21, sonata: 'midnight_veil' },
+      { uid: 'dbg_s6', id: 'hoartoise', cost: 1, rarity: 'gold', shiny: false, mainStat: 'critRate', mainVal: 15, sonata: 'eternal_radiance' },
+    );
+  }
+  return base;
 }
 
 export function computeSonataBonuses(equipped: EchoInstance[]): SonataBonusSummary[] {
@@ -259,7 +360,8 @@ export function computeSonataBonuses(equipped: EchoInstance[]): SonataBonusSumma
 export function echoScore(e: EchoInstance): number {
   const rScore = e.rarity === 'gold' ? 40 : e.rarity === 'purple' ? 24 : 12;
   const sScore = e.shiny ? 25 : 0;
-  return rScore + sScore + e.cost * 14 + e.mainVal;
+  const dcScore = e.isDoubleCrit ? 35 : 0;
+  return rScore + sScore + dcScore + e.cost * 14 + e.mainVal;
 }
 
 /**
