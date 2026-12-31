@@ -82,8 +82,10 @@ export function App(): React.ReactElement {
     );
     engineRef.current = engine;
     engine.setCoopObservers({
-      onStatus: (status, role, roomCode, errorMsg) => {
-        window.dispatchEvent(new CustomEvent('ww-coop-status', { detail: { status, role, roomCode, errorMsg } }));
+      onStatus: (status, role, roomCode, errorMsg, stageText, transportMode) => {
+        window.dispatchEvent(
+          new CustomEvent('ww-coop-status', { detail: { status, role, roomCode, errorMsg, stageText, transportMode } })
+        );
       },
       onRtt: (rttMs) => {
         window.dispatchEvent(new CustomEvent('ww-coop-rtt', { detail: rttMs }));
@@ -92,6 +94,13 @@ export function App(): React.ReactElement {
         window.dispatchEvent(new CustomEvent('ww-coop-pkt', { detail: pkt }));
       },
       onPeerDisconnected: (reason) => {
+        // Still inside pre-game lobby: NEVER destroy the lobby modal!
+        if (!engine.coopActive) {
+          if (engine.coopNet.role === 'host') {
+            engine.coopNet.resetHostToWaiting('P2 已离开大厅，房间码保持有效，可继续等待新队友连入');
+          }
+          return;
+        }
         const canConvertSingle = Boolean(engine.coopActive && engine.coopRole === 'host');
         setShowCoopLobby(false);
         setCoopLoadoutOpen(false);

@@ -11,6 +11,7 @@ import {
   type CoopPacket,
   type CoopPlayerProfile,
   type CoopRole,
+  type CoopTransportMode,
   type CoopVfxEvent,
   type CoopWorldSnapshot,
 } from '../net/CoopNetwork';
@@ -247,7 +248,14 @@ export class GameEngine {
   private coopClientLevelUp: { level: number; choices: UpgradeChoice[]; myPicked: boolean; matePicked: boolean; timerSec: number } | null = null;
   private coopClientDummyDps: { p1: number; p1Tot: number; p2: number; p2Tot: number } | null = null;
   private coopObservers: {
-    onStatus?: (status: CoopConnectionStatus, role: CoopRole, roomCode: string, errorMsg?: string) => void;
+    onStatus?: (
+      status: CoopConnectionStatus,
+      role: CoopRole,
+      roomCode: string,
+      errorMsg?: string,
+      stageText?: string,
+      transportMode?: CoopTransportMode
+    ) => void;
     onRtt?: (rttMs: number) => void;
     onLobbyPacket?: (pkt: CoopPacket) => void;
     onPeerDisconnected?: (reason: string) => void;
@@ -405,8 +413,8 @@ export class GameEngine {
     window.addEventListener('resize', this.onResize);
     this.input.attach(this.canvas);
     this.coopNet.setCallbacks({
-      onStatusChange: (status, role, roomCode, errorMsg) => {
-        this.coopObservers.onStatus?.(status, role, roomCode, errorMsg);
+      onStatusChange: (status, role, roomCode, errorMsg, stageText, transportMode) => {
+        this.coopObservers.onStatus?.(status, role, roomCode, errorMsg, stageText, transportMode);
         this.emitHud();
       },
       onRttUpdate: (rttMs) => {
@@ -458,7 +466,14 @@ export class GameEngine {
   }
 
   public setCoopObservers(obs: {
-    onStatus?: (status: CoopConnectionStatus, role: CoopRole, roomCode: string, errorMsg?: string) => void;
+    onStatus?: (
+      status: CoopConnectionStatus,
+      role: CoopRole,
+      roomCode: string,
+      errorMsg?: string,
+      stageText?: string,
+      transportMode?: CoopTransportMode
+    ) => void;
     onRtt?: (rttMs: number) => void;
     onLobbyPacket?: (pkt: CoopPacket) => void;
     onPeerDisconnected?: (reason: string) => void;
@@ -4810,6 +4825,7 @@ export class GameEngine {
       coopRole: inCoop ? this.coopRole : 'none',
       coopRoomCode: inCoop ? this.coopNet.roomCode : undefined,
       coopRttMs: inCoop ? this.coopNet.rttMs : undefined,
+      coopTransport: inCoop ? this.coopNet.transportMode : 'none',
       coopTeammate: inCoop && mate
         ? {
             slot: isClient ? 'P1' : 'P2',
@@ -5144,7 +5160,7 @@ export class GameEngine {
         this.finishCoopLevelUp();
         return;
       }
-      if (this.coopSync.shouldBroadcastSnapshot(dt)) {
+      if (this.coopSync.shouldBroadcastSnapshot(dt, this.coopNet.transportMode === 'relay')) {
         this.coopNet.send({ t: 'SNAP', data: this.buildCoopWorldSnapshot() });
       }
       this.hudEmitTimer += dt;
@@ -5162,7 +5178,7 @@ export class GameEngine {
       if ((this.coopIntermissionP1Ready && this.coopIntermissionP2Ready) || this.intermissionSec <= 0) {
         this.skipIntermission();
       }
-      if (this.coopSync.shouldBroadcastSnapshot(dt)) {
+      if (this.coopSync.shouldBroadcastSnapshot(dt, this.coopNet.transportMode === 'relay')) {
         this.coopNet.send({ t: 'SNAP', data: this.buildCoopWorldSnapshot() });
       }
       this.hudEmitTimer += dt;
@@ -5439,8 +5455,8 @@ export class GameEngine {
     this.hp = p1.hp;
     this.maxHp = p1.maxHp;
 
-    // 25Hz Authoritative Snapshot Broadcast (every 40ms, strictly ZERO particles!)
-    if (this.coopSync.shouldBroadcastSnapshot(dt)) {
+    // 25Hz (P2P) / 16Hz (Cloud Relay) Authoritative Snapshot Broadcast (strictly ZERO particles!)
+    if (this.coopSync.shouldBroadcastSnapshot(dt, this.coopNet.transportMode === 'relay')) {
       this.coopNet.send({ t: 'SNAP', data: this.buildCoopWorldSnapshot() });
     }
 

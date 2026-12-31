@@ -605,6 +605,7 @@ export interface HudSnapshot {
   coopRole?: 'none' | 'host' | 'client';
   coopRoomCode?: string;
   coopRttMs?: number;
+  coopTransport?: 'none' | 'p2p' | 'relay';
   coopTeammate?: {
     slot: 'P1' | 'P2';
     char: CharacterId;

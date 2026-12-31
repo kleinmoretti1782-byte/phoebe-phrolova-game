@@ -19,6 +19,7 @@ export default defineConfig({
           vendor: ['react', 'react-dom', 'lucide-react'],
           peerjs: ['peerjs'],
           coop: [
+            './src/net/WssRelayTransport.ts',
             './src/net/CoopNetwork.ts',
             './src/net/CoopSyncManager.ts',
             './src/ui/CoopLobbyModal.tsx',

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Copy, Crown, Flame, Link2, Loader2, LogOut, Play, RefreshCw, ShieldCheck, Sparkles, Users, Wifi, X } from 'lucide-react';
+import { Check, Cloud, Copy, Crown, Flame, Link2, Loader2, LogOut, Play, RefreshCw, Settings2, ShieldCheck, Sparkles, Users, Wifi, X, Zap } from 'lucide-react';
 import { getEchoUrl, getSkinUrl } from '../engine/AssetLoader';
 import { generateRandomSeed, getDailySeed } from '../engine/SeededRNG';
 import { ALL_WEAPON_IDS, SKIN_CATALOG, WEAPON_CATALOG } from '../game/CosmeticsCatalog';
@@ -11,12 +11,17 @@ import {
   buildRoomInviteUrl,
   clearRoomUrlParam,
   getPingColor,
+  loadCustomTurnConfig,
   normalizeRoomCode,
+  saveCustomTurnConfig,
+  type CoopConnectPreference,
   type CoopConnectionStatus,
   type CoopNetwork,
   type CoopPacket,
   type CoopPlayerProfile,
   type CoopRole,
+  type CoopTransportMode,
+  type CustomTurnConfig,
 } from '../net/CoopNetwork';
 
 interface CoopLobbyModalProps {
@@ -82,7 +87,15 @@ export const CoopLobbyModal: React.FC<CoopLobbyModalProps> = ({
   const [role, setRole] = useState<CoopRole>(net.role);
   const [roomCode, setRoomCode] = useState(net.roomCode);
   const [errorMsg, setErrorMsg] = useState<string | undefined>(net.errorMessage || undefined);
+  const [stageText, setStageText] = useState<string | undefined>(net.stageText || undefined);
+  const [transportMode, setTransportMode] = useState<CoopTransportMode>(net.transportMode);
+  const [connectPref, setConnectPref] = useState<CoopConnectPreference>('auto');
+  const [showTurnConfig, setShowTurnConfig] = useState(false);
+  const [turnCfg, setTurnCfg] = useState<CustomTurnConfig>(() => loadCustomTurnConfig());
+  const [turnSavedHint, setTurnSavedHint] = useState(false);
   const [rttMs, setRttMs] = useState(net.rttMs);
+  const onStartMatchRef = useRef(onStartCoopMatch);
+  onStartMatchRef.current = onStartCoopMatch;
 
   const [myProfile, setMyProfile] = useState<CoopPlayerProfile>(() =>
     buildInitialProfile(cleanInvite ? 'p2' : 'p1', 'phoebe', metaSave)
@@ -146,19 +159,28 @@ export const CoopLobbyModal: React.FC<CoopLobbyModalProps> = ({
     });
   };
 
-  // Subscribe to live network events while modal is open
+  // Subscribe to live network events while modal is open (stable ref so listeners never tear down)
   useEffect(() => {
-    const handleStatus = (s: CoopConnectionStatus, r: CoopRole, code: string, err?: string) => {
+    const handleStatus = (
+      s: CoopConnectionStatus,
+      r: CoopRole,
+      code: string,
+      err?: string,
+      stage?: string,
+      tMode?: CoopTransportMode
+    ) => {
       setStatus(s);
       setRole(r);
       setRoomCode(code);
       setErrorMsg(err);
+      setStageText(stage);
+      if (tMode) setTransportMode(tMode);
       if (s === 'connected' && r === 'client') {
         const p2Prof: CoopPlayerProfile = { ...stateRef.current.myProfile, slot: 'p2', name: 'P2 · 客机' };
         setMyProfile(p2Prof);
         net.send({ t: 'HELLO', profile: p2Prof });
       }
-      if (s === 'waiting' || s === 'idle') {
+      if (s === 'waiting' || s === 'idle' || s === 'disconnected') {
         setPeerProfile(null);
         setClientReady(false);
       }
@@ -186,14 +208,14 @@ export const CoopLobbyModal: React.FC<CoopLobbyModalProps> = ({
         setClientReady(pkt.clientReady);
       } else if (pkt.t === 'START_MATCH' && net.role === 'client') {
         clearRoomUrlParam();
-        onStartCoopMatch('client', pkt.seed, pkt.mode, pkt.difficulty, pkt.p1, pkt.p2, pkt.crisisIds ?? []);
+        onStartMatchRef.current('client', pkt.seed, pkt.mode, pkt.difficulty, pkt.p1, pkt.p2, pkt.crisisIds ?? []);
       }
     };
 
     // Attach temporary lobby observer via custom window event bridge dispatched from App.tsx
     const onCustomStatus = (e: Event) => {
       const d = (e as CustomEvent).detail;
-      handleStatus(d.status, d.role, d.roomCode, d.errorMsg);
+      handleStatus(d.status, d.role, d.roomCode, d.errorMsg, d.stageText, d.transportMode);
     };
     const onCustomRtt = (e: Event) => handleRtt((e as CustomEvent).detail);
     const onCustomPkt = (e: Event) => handlePacket((e as CustomEvent).detail);
@@ -206,7 +228,7 @@ export const CoopLobbyModal: React.FC<CoopLobbyModalProps> = ({
       window.removeEventListener('ww-coop-rtt', onCustomRtt);
       window.removeEventListener('ww-coop-pkt', onCustomPkt);
     };
-  }, [net, onStartCoopMatch]);
+  }, [net]);
 
   // Auto-create room when opening in Host tab (if idle)
   useEffect(() => {
@@ -538,8 +560,24 @@ export const CoopLobbyModal: React.FC<CoopLobbyModalProps> = ({
                 />
                 <Wifi className="h-3.5 w-3.5" />
                 <span>{rttMs} ms</span>
+                <span
+                  className={`rounded-full px-1.5 py-0.5 text-[10px] font-black ${
+                    transportMode === 'relay' ? 'bg-[#e0f2fe] text-[#0369a1]' : 'bg-[#dcfce7] text-[#15803d]'
+                  }`}
+                >
+                  {transportMode === 'relay' ? '☁ 云端中继' : '⚡ P2P直连'}
+                </span>
               </div>
             )}
+            <button
+              type="button"
+              onClick={() => setShowTurnConfig((v) => !v)}
+              title="高级 TURN 中继设置"
+              className="storybook-btn flex min-h-[40px] items-center gap-1 rounded-2xl bg-white px-2.5 py-1.5 text-xs font-black text-ink"
+            >
+              <Settings2 className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">网络线路</span>
+            </button>
             <button
               type="button"
               onClick={handleCloseLobby}
@@ -557,15 +595,29 @@ export const CoopLobbyModal: React.FC<CoopLobbyModalProps> = ({
             <div className="text-xs font-black text-ink">
               📡 已识别好友邀请链接房间码 <span className="rounded bg-white px-2 py-0.5 font-mono text-sm">#{cleanInvite}</span>！点击右侧按钮即可一键连入：
             </div>
-            <button
-              type="button"
-              disabled={status === 'joining'}
-              onClick={() => net.joinRoom(joinCodeInput)}
-              className="storybook-btn flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#22c55e] px-4 py-1.5 text-xs font-black text-white disabled:opacity-60"
-            >
-              {status === 'joining' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
-              {status === 'joining' ? '正在握手直连...' : `一键连入房间 #${cleanInvite}`}
-            </button>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                disabled={status === 'joining'}
+                onClick={() => net.joinRoom(joinCodeInput, connectPref)}
+                className="storybook-btn flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#22c55e] px-4 py-1.5 text-xs font-black text-white disabled:opacity-60"
+              >
+                {status === 'joining' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
+                {status === 'joining' ? '连入中...' : `一键连入 #${cleanInvite}`}
+              </button>
+              <button
+                type="button"
+                disabled={status === 'joining'}
+                onClick={() => {
+                  setConnectPref('relay');
+                  net.joinRoom(joinCodeInput, 'relay');
+                }}
+                className="storybook-btn flex min-h-[40px] items-center gap-1 rounded-xl bg-[#0284c7] px-3 py-1.5 text-xs font-black text-white disabled:opacity-60"
+              >
+                <Cloud className="h-3.5 w-3.5" />
+                云端中继秒连
+              </button>
+            </div>
           </div>
         )}
 
@@ -631,34 +683,165 @@ export const CoopLobbyModal: React.FC<CoopLobbyModalProps> = ({
             </div>
           ) : (
             <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center overflow-hidden rounded-xl border-2 border-ink bg-white">
+                <button
+                  type="button"
+                  onClick={() => setConnectPref('auto')}
+                  title="优先 P2P 低延迟直连，6秒未连上自动切云端中继"
+                  className={`flex min-h-[38px] items-center gap-1 px-2.5 text-[11px] font-black ${
+                    connectPref === 'auto' ? 'bg-[#fef08a] text-ink' : 'bg-white text-ink-soft'
+                  }`}
+                >
+                  <Zap className="h-3.5 w-3.5" />
+                  智能穿透
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConnectPref('relay')}
+                  title="跳过 P2P 打洞直接走云端 WSS 中继，手机 4G/5G/校园网秒连"
+                  className={`flex min-h-[38px] items-center gap-1 border-l-2 border-ink px-2.5 text-[11px] font-black ${
+                    connectPref === 'relay' ? 'bg-[#bae6fd] text-[#0c4a6e]' : 'bg-white text-ink-soft'
+                  }`}
+                >
+                  <Cloud className="h-3.5 w-3.5" />
+                  云端中继
+                </button>
+              </div>
               <input
                 type="text"
                 value={joinCodeInput}
                 maxLength={8}
                 placeholder="输入6位房间码"
                 onChange={(e) => setJoinCodeInput(normalizeRoomCode(e.target.value))}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && joinCodeInput.length >= 4 && status !== 'joining') {
+                    net.joinRoom(joinCodeInput, connectPref);
+                  }
+                }}
                 className="min-h-[40px] w-36 rounded-xl border-2 border-ink bg-white px-3 font-mono text-sm font-black uppercase tracking-wider outline-none"
               />
-              <button
-                type="button"
-                disabled={joinCodeInput.length < 4 || status === 'joining'}
-                onClick={() => net.joinRoom(joinCodeInput)}
-                className="storybook-btn flex min-h-[40px] items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#4ade80] to-[#22c55e] px-4 py-1.5 text-xs font-black text-[#052e16] disabled:opacity-50"
-              >
-                {status === 'joining' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4 fill-current" />}
-                {connected ? '重新连入' : status === 'joining' ? '直连握手中...' : '立即连入房间'}
-              </button>
+              {status === 'joining' ? (
+                <button
+                  type="button"
+                  onClick={() => net.cancelJoin()}
+                  className="storybook-btn flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#fecdd3] px-4 py-1.5 text-xs font-black text-[#991b1b]"
+                >
+                  <X className="h-4 w-4" />
+                  取消连入
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={joinCodeInput.length < 4}
+                  onClick={() => net.joinRoom(joinCodeInput, connectPref)}
+                  className="storybook-btn flex min-h-[40px] items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#4ade80] to-[#22c55e] px-4 py-1.5 text-xs font-black text-[#052e16] disabled:opacity-50"
+                >
+                  <Play className="h-4 w-4 fill-current" />
+                  {connected ? '重新连入' : connectPref === 'relay' ? '云端中继秒连' : '立即连入房间'}
+                </button>
+              )}
             </div>
           )}
         </div>
 
+        {/* Live Handshake Diagnostics / Stage Progress Banner */}
+        {stageText && (status === 'creating' || status === 'joining' || (status === 'waiting' && tab === 'host')) && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border-2 border-[#0284c7] bg-[#f0f9ff] px-3.5 py-2 text-xs font-black text-[#0c4a6e]">
+            <span className="flex items-center gap-2">
+              {status === 'joining' || status === 'creating' ? (
+                <Loader2 className="h-4 w-4 animate-spin text-[#0284c7]" />
+              ) : (
+                <Cloud className="h-4 w-4 text-[#0284c7]" />
+              )}
+              {stageText}
+            </span>
+            {status === 'joining' && tab === 'join' && connectPref === 'auto' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setConnectPref('relay');
+                  net.joinRoom(joinCodeInput, 'relay');
+                }}
+                className="rounded-lg border border-ink bg-[#bae6fd] px-2.5 py-1 text-[11px] font-black text-ink"
+              >
+                跳过等待，立刻走云端中继 →
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Optional Collapsible Custom TURN Drawer */}
+        {showTurnConfig && (
+          <div className="flex flex-col gap-2 rounded-2xl border-2 border-ink/50 bg-[#f8fafc] p-3 text-xs">
+            <div className="flex items-center justify-between">
+              <span className="font-black text-ink">
+                ⚙ 高级网络配置（默认已内置国内 STUN + 双节点免费 WSS 云端中继，一般无需填写）
+              </span>
+              <button type="button" onClick={() => setShowTurnConfig(false)} className="font-black text-ink-soft">
+                收起 ✕
+              </button>
+            </div>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-4">
+              <input
+                type="text"
+                value={turnCfg.urls}
+                placeholder="自定义 TURN URL（如 turn:host:3478）"
+                onChange={(e) => setTurnCfg({ ...turnCfg, urls: e.target.value })}
+                className="rounded-xl border border-ink/40 bg-white px-2.5 py-1.5 text-[11px] font-bold sm:col-span-2"
+              />
+              <input
+                type="text"
+                value={turnCfg.username}
+                placeholder="Username（可选）"
+                onChange={(e) => setTurnCfg({ ...turnCfg, username: e.target.value })}
+                className="rounded-xl border border-ink/40 bg-white px-2.5 py-1.5 text-[11px] font-bold"
+              />
+              <div className="flex gap-1.5">
+                <input
+                  type="password"
+                  value={turnCfg.credential}
+                  placeholder="Credential"
+                  onChange={(e) => setTurnCfg({ ...turnCfg, credential: e.target.value })}
+                  className="min-w-0 flex-1 rounded-xl border border-ink/40 bg-white px-2.5 py-1.5 text-[11px] font-bold"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    saveCustomTurnConfig(turnCfg);
+                    setTurnSavedHint(true);
+                    window.setTimeout(() => setTurnSavedHint(false), 1800);
+                  }}
+                  className="storybook-btn rounded-xl bg-[#fde047] px-3 py-1 text-[11px] font-black text-ink"
+                >
+                  {turnSavedHint ? '已保存' : '保存'}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* Status / Error Banner */}
         {errorMsg && (
-          <div className="flex items-center justify-between rounded-xl border-2 border-[#dc2626] bg-[#fee2e2] px-3.5 py-2 text-xs font-black text-[#991b1b]">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border-2 border-[#dc2626] bg-[#fee2e2] px-3.5 py-2 text-xs font-black text-[#991b1b]">
             <span>⚠ {errorMsg}</span>
-            <button type="button" onClick={() => setErrorMsg(undefined)}>
-              <X className="h-4 w-4" />
-            </button>
+            <div className="flex items-center gap-2">
+              {tab === 'join' && joinCodeInput.length >= 4 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setErrorMsg(undefined);
+                    setConnectPref('relay');
+                    net.joinRoom(joinCodeInput, 'relay');
+                  }}
+                  className="rounded-lg border border-ink bg-[#bae6fd] px-2.5 py-1 text-[11px] font-black text-[#0c4a6e]"
+                >
+                  ☁ 改用云端中继重试
+                </button>
+              )}
+              <button type="button" onClick={() => setErrorMsg(undefined)}>
+                <X className="h-4 w-4" />
+              </button>
+            </div>
           </div>
         )}
 

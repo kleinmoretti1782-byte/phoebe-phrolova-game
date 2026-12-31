@@ -177,6 +177,9 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   />
                   <Wifi className="h-3.5 w-3.5 text-ink" />
                   <span>2P{hud.coopRoomCode ? ` #${hud.coopRoomCode}` : ''}</span>
+                  <span className="rounded bg-[#f1f5f9] px-1 py-0.5 text-[9px] font-black text-ink-soft">
+                    {hud.coopTransport === 'relay' ? '☁中继' : '⚡P2P'}
+                  </span>
                   <span className="font-mono text-[#0369a1]">{hud.coopRttMs ?? 12}ms</span>
                   {isTouchMode && hud.coopTeammate && (
                     <div className="ml-1 flex items-center gap-1 border-l border-ink/20 pl-1.5">

@@ -294,7 +294,8 @@ export class CoopSyncManager {
   ): void {
     this.clientInputTimer += dt;
     const hasEdge = (bits & EDGE_ACTION_MASK) !== 0 || emote !== null;
-    if (!hasEdge && this.clientInputTimer < 1 / 30) return;
+    const minInterval = net.transportMode === 'relay' ? 1 / 20 : 1 / 30;
+    if (!hasEdge && this.clientInputTimer < minInterval) return;
     this.clientInputTimer = 0;
     this.inputSeq++;
     net.send({
@@ -312,10 +313,11 @@ export class CoopSyncManager {
     });
   }
 
-  /** Host broadcasts compact world snapshot at 25Hz (every 40ms). */
-  public shouldBroadcastSnapshot(dt: number): boolean {
+  /** Host broadcasts compact world snapshot at 25Hz (P2P) or 16Hz (Cloud Relay). */
+  public shouldBroadcastSnapshot(dt: number, isRelay = false): boolean {
     this.hostBroadcastTimer += dt;
-    if (this.hostBroadcastTimer >= 0.04) {
+    const interval = isRelay ? 0.062 : 0.04;
+    if (this.hostBroadcastTimer >= interval) {
       this.hostBroadcastTimer = 0;
       this.snapSeq++;
       return true;
