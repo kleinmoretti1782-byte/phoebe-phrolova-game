@@ -1,6 +1,7 @@
 import { mapSkinId, mapWeaponId } from './CosmeticsCatalog';
 import { evaluateNewAchievements } from './GachaDataBank';
 import { compareStyleRank } from './StyleSystem';
+import { isTouchMobileDevice } from '../utils/device';
 import type { EchoId, GameSettings, MetaSave, MetaUpgrades, RunSummary, SkinId, WeaponId } from './types';
 
 const SAVE_KEY = 'phoebe_phrolova_wuwa_v3';
@@ -64,6 +65,8 @@ export function defaultMetaSave(): MetaSave {
     hologramClears: 0,
     hologramBestStars: 0,
     hologramBestTimeSec: 0,
+    coopHologramBestStars: 0,
+    coopHologramBestTimeSec: 0,
     towerBestFloor: 0,
     towerBestStars: 0,
     redMobKills: 0,
@@ -76,6 +79,7 @@ export function defaultMetaSave(): MetaSave {
 }
 
 export function defaultSettings(): GameSettings {
+  const mobile = isTouchMobileDevice();
   return {
     forgivingBeat: false,
     audioOffsetMs: 0,
@@ -85,7 +89,9 @@ export function defaultSettings(): GameSettings {
     showDamageNumbers: true,
     screenShake: true,
     showComboHints: true,
-    vfxQuality: 'ultra',
+    vfxQuality: mobile ? 'standard' : 'ultra',
+    teammateVfxOpacity: 0.75,
+    controlMode: 'auto',
   };
 }
 
@@ -247,6 +253,12 @@ export function applyRunToMeta(save: MetaSave, summary: RunSummary): MetaSave {
     hologramBestTimeSec: summary.mode === 'hologram_rush' && summary.victory && (summary.exactTimeSec ?? 0) > 0
       ? (save.hologramBestTimeSec === 0 ? (summary.exactTimeSec ?? 0) : Math.min(save.hologramBestTimeSec, summary.exactTimeSec ?? 9999))
       : save.hologramBestTimeSec,
+    coopHologramBestStars: summary.coopSummary && summary.mode === 'hologram_rush' && summary.victory
+      ? Math.max(save.coopHologramBestStars ?? 0, summary.hologramStars ?? 0)
+      : (save.coopHologramBestStars ?? 0),
+    coopHologramBestTimeSec: summary.coopSummary && summary.mode === 'hologram_rush' && summary.victory && (summary.exactTimeSec ?? 0) > 0
+      ? ((save.coopHologramBestTimeSec ?? 0) === 0 ? (summary.exactTimeSec ?? 0) : Math.min(save.coopHologramBestTimeSec, summary.exactTimeSec ?? 9999))
+      : (save.coopHologramBestTimeSec ?? 0),
     towerBestFloor: summary.mode === 'tower' ? Math.max(save.towerBestFloor, summary.towerFloor ?? 0) : save.towerBestFloor,
     towerBestStars: summary.mode === 'tower' ? Math.max(save.towerBestStars, summary.towerStars ?? 0) : save.towerBestStars,
     redMobKills: save.redMobKills + summary.redMobsKilled,

@@ -50,8 +50,17 @@ export class ParticleSystem {
   }> = [];
 
   private readonly maxParticles = 480;
+  private activeParticleCap = 480;
+  private ambientPetalCap = 65;
   private readonly maxTexts = 85;
   private poolCursor = 0;
+
+  public setMobilePerf(isMobile: boolean): void {
+    // 55% particle budget on mobile for rock-solid 60fps without thermal throttling!
+    this.activeParticleCap = isMobile ? Math.round(this.maxParticles * 0.55) : this.maxParticles;
+    this.ambientPetalCap = isMobile ? Math.round(65 * 0.55) : 65;
+    if (this.poolCursor >= this.activeParticleCap) this.poolCursor = 0;
+  }
 
   constructor(worldW: number, worldH: number) {
     // Pre-allocate fixed particle object pool (zero GC churn on Liberation/explosions!)
@@ -104,7 +113,7 @@ export class ParticleSystem {
 
   emit(p: Omit<Particle, 'life' | 'active'>): void {
     const slot = this.particles[this.poolCursor];
-    this.poolCursor = (this.poolCursor + 1) % this.maxParticles;
+    this.poolCursor = (this.poolCursor + 1) % this.activeParticleCap;
     slot.active = true;
     slot.x = p.x;
     slot.y = p.y;
@@ -167,6 +176,39 @@ export class ParticleSystem {
         gravity: opts.gravity ?? 0,
         drag: 0.92,
         shape: opts.shape ?? 'circle',
+      });
+    }
+  }
+
+  burstDirectional(
+    x: number,
+    y: number,
+    dirAngle: number,
+    count: number,
+    colors: string[],
+    spreadRad = 0.68,
+    shape: ParticleShape = 'spark'
+  ): void {
+    const capped = Math.min(count, 16);
+    for (let i = 0; i < capped; i++) {
+      const ang = dirAngle + (Math.random() - 0.5) * spreadRad * 2;
+      const spd = 160 + Math.random() * 240;
+      const life = 0.2 + Math.random() * 0.24;
+      this.emit({
+        x,
+        y,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd,
+        size: 5 + Math.random() * 5,
+        endSize: 0.5,
+        color: colors[i % colors.length],
+        alpha: 1,
+        maxLife: life,
+        rotation: ang,
+        rotSpeed: 0,
+        gravity: 0,
+        drag: 0.88,
+        shape,
       });
     }
   }
@@ -317,7 +359,8 @@ export class ParticleSystem {
 
   renderAmbientPetals(ctx: CanvasRenderingContext2D, camX: number, camY: number, viewW: number, viewH: number): void {
     const pad = 40;
-    for (let i = 0; i < this.ambientPetals.length; i++) {
+    const lim = Math.min(this.ambientPetals.length, this.ambientPetalCap);
+    for (let i = 0; i < lim; i++) {
       const pt = this.ambientPetals[i];
       if (pt.x < camX - pad || pt.x > camX + viewW + pad || pt.y < camY - pad || pt.y > camY + viewH + pad) {
         continue;

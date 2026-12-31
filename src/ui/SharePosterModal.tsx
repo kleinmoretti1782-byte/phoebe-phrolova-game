@@ -22,7 +22,9 @@ export const SharePosterModal: React.FC<SharePosterModalProps> = ({ summary, ass
     if (!dataUrl) return;
     const a = document.createElement('a');
     a.href = dataUrl;
-    a.download = `phoebe_phrolova_${summary.seed}_${summary.victory ? 'clear' : 'run'}.png`;
+    a.download = summary.coopSummary
+      ? `phoebe_phrolova_2P_${summary.coopSummary.roomCode}_${summary.victory ? 'clear' : 'run'}.png`
+      : `phoebe_phrolova_${summary.seed}_${summary.victory ? 'clear' : 'run'}.png`;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -41,7 +43,9 @@ export const SharePosterModal: React.FC<SharePosterModalProps> = ({ summary, ass
     <div className="pointer-events-auto absolute inset-0 z-50 flex items-center justify-center bg-[#2e1f1a]/78 p-4">
       <div className="storybook-panel flex max-h-[92vh] w-full max-w-lg flex-col items-center gap-3 rounded-[28px] p-5 animate-pop-in">
         <div className="flex w-full items-center justify-between">
-          <h2 className="text-lg font-black text-ink">战绩纪念海报（900×1200 高清 PNG）</h2>
+          <h2 className="text-lg font-black text-ink">
+            {summary.coopSummary ? 'v3.2 双人共斗典藏海报（900×1200 高清 PNG）' : '战绩纪念海报（900×1200 高清 PNG）'}
+          </h2>
           <button type="button" onClick={onClose} className="storybook-btn rounded-xl bg-cream p-1.5">
             <X className="h-4 w-4" />
           </button>

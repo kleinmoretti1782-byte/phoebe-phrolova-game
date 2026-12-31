@@ -18,8 +18,8 @@ export const EmoteGalleryModal: React.FC<EmoteGalleryModalProps> = ({ onClose })
   };
 
   return (
-    <div className="pointer-events-auto absolute inset-0 z-40 flex items-center justify-center bg-[#3b2820]/45 p-4 backdrop-blur-sm">
-      <div className="storybook-panel picnic-stripe flex max-h-[88vh] w-full max-w-4xl flex-col gap-4 rounded-[32px] p-5 md:p-6 animate-pop-in">
+    <div className="pointer-events-auto absolute inset-0 z-40 flex items-center justify-center bg-[#3b2820]/78 p-2 sm:p-4">
+      <div className="storybook-panel picnic-stripe flex max-h-[92vh] w-full max-w-4xl flex-col gap-3 rounded-[28px] p-4 sm:gap-4 sm:rounded-[32px] md:p-6 animate-pop-in">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2.5">
             <div className="flex h-11 w-11 items-center justify-center rounded-2xl border-2 border-ink bg-[#dbeafe]">

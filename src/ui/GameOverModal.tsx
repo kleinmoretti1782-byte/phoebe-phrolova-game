@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { BarChart3, Check, Copy, Home, Image as ImageIcon, Infinity as InfinityIcon, RotateCcw } from 'lucide-react';
-import { getEchoUrl, getEmoteUrl, getWeaponUrl } from '../engine/AssetLoader';
+import { getEchoUrl, getEmoteUrl, getSkinUrl, getWeaponUrl } from '../engine/AssetLoader';
 import { ECHO_DEFS } from '../game/EchoSystem';
 import { WEAPON_DEFS } from '../game/GachaDataBank';
 import type { RunSummary } from '../game/types';
@@ -164,6 +164,58 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({ summary, onOpenPos
               <img src={getEmoteUrl('phrolova', summary.phrolovaEmote)} alt="" className="h-18 w-18 rounded-2xl border-2 border-ink bg-[#fce7f3] object-contain p-1" />
             </div>
 
+            {summary.coopSummary && (
+              <div className="rounded-2xl border-2 border-ink bg-gradient-to-b from-[#fffbeb] to-[#fdf2f8] p-3">
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-1 text-xs font-black">
+                  <span className="text-ink">🤝 2P 联机贡献对比（房间 #{summary.coopSummary.roomCode}）</span>
+                  {summary.coopSummary.overloadCount > 0 && (
+                    <span className="rounded-full border border-ink bg-[#fde047] px-2.5 py-0.5 text-[10px] text-[#92400e]">
+                      ⚡ 双人超载合体 ×{summary.coopSummary.overloadCount}
+                    </span>
+                  )}
+                </div>
+                {(() => {
+                  const p1 = summary.coopSummary!.p1;
+                  const p2 = summary.coopSummary!.p2;
+                  const sumDmg = p1.damage + p2.damage;
+                  const p1Pct = sumDmg > 0 ? Math.round((p1.damage / sumDmg) * 100) : 50;
+                  const p2Pct = sumDmg > 0 ? 100 - p1Pct : 50;
+                  return (
+                    <>
+                      <div className="mb-1 flex justify-between text-[11px] font-black">
+                        <span className="text-[#0369a1]">P1 ({p1.char === 'phoebe' ? '菲比' : '弗洛洛'}) {p1Pct}% · {p1.damage}</span>
+                        <span className="text-[#be185d]">{p2.damage} · {p2Pct}% P2 ({p2.char === 'phoebe' ? '菲比' : '弗洛洛'})</span>
+                      </div>
+                      <div className="mb-2.5 flex h-4 w-full overflow-hidden rounded-full border-2 border-ink bg-white">
+                        <div className="h-full bg-[#38bdf8]" style={{ width: `${p1Pct}%` }} />
+                        <div className="h-full bg-[#ec4899]" style={{ width: `${p2Pct}%` }} />
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        {([p1, p2] as const).map((pl) => (
+                          <div key={pl.slot} className="flex items-center gap-2 rounded-xl border border-ink/40 bg-white p-2 text-[10px] font-black">
+                            <img src={getSkinUrl(pl.skinId)} alt="" className="h-14 w-11 shrink-0 object-contain" />
+                            <div className="flex-1 leading-tight">
+                              <div className={pl.slot === 'p1' ? 'text-[#0284c7]' : 'text-[#be185d]'}>
+                                {pl.slot.toUpperCase()} · {pl.char === 'phoebe' ? '菲比' : '弗洛洛'}
+                              </div>
+                              <div>伤害：{pl.damage} · 峰值 {pl.peakDps}/s</div>
+                              <div>弹反：{pl.parries} · 闪避：{pl.perfectDodges} · 救援：{pl.rescues}</div>
+                              {pl.weaponId && (
+                                <div className="mt-0.5 flex items-center gap-1 text-[#b45309]">
+                                  <img src={getWeaponUrl(pl.weaponId)} alt="" className="h-4 w-4 object-contain" />
+                                  {WEAPON_DEFS[pl.weaponId].name} R{pl.weaponRefine}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </>
+                  );
+                })()}
+              </div>
+            )}
+
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
               {[
                 { label: '逆势回击', val: String(summary.parryCount) },
@@ -235,7 +287,9 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({ summary, onOpenPos
         )}
 
         <div className="flex flex-wrap gap-2">
-          <button type="button" onClick={onOpenPoster} className="storybook-btn flex flex-1 items-center justify-center gap-1 rounded-2xl bg-[#fde047] py-2.5 text-sm font-black"><ImageIcon className="h-4 w-4" />典藏海报 PNG</button>
+          <button type="button" onClick={onOpenPoster} className="storybook-btn flex flex-1 items-center justify-center gap-1 rounded-2xl bg-[#fde047] py-2.5 text-sm font-black">
+            <ImageIcon className="h-4 w-4" />{summary.coopSummary ? 'v3.2 双人典藏海报 PNG' : '典藏海报 PNG'}
+          </button>
           <button type="button" onClick={handleCopy} className="storybook-btn flex items-center gap-1 rounded-2xl bg-[#fce7f3] px-4 py-2.5 text-sm font-black">{copied ? <Check className="h-4 w-4 text-green-600" /> : <Copy className="h-4 w-4" />}{copied ? '已复制' : '分享种子'}</button>
         </div>
         <div className="flex flex-wrap gap-2">

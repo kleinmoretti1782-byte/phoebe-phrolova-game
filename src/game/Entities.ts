@@ -101,6 +101,8 @@ export interface FloatingEchoDrop {
   y: number;
   bobPhase: number;
   life: number;
+  pickedByP1?: boolean;
+  pickedByP2?: boolean;
 }
 
 export type ProjectileOwner = 'phoebe' | 'phrolova' | 'echo' | 'enemy';
@@ -145,6 +147,7 @@ export interface ProjectileEntity {
   ringRefracted?: boolean;
   dodgeRewarded?: boolean;
   parryable?: boolean;
+  coopActor?: 'p1' | 'p2' | 'enemy';
 }
 
 export type GroundZoneKind =
@@ -154,7 +157,8 @@ export type GroundZoneKind =
   | 'hecate_petal_bomb'
   | 'boss_red_circle'
   | 'frost_sweep'
-  | 'finale_vortex'; // Phrolova 8s black hole vortex!
+  | 'finale_vortex' // Phrolova 8s black hole vortex!
+  | 'music_bud'; // Phrolova Crimson Waltz delayed musical bud (1.2s)!
 
 export interface GroundZone {
   id: number;
@@ -182,6 +186,8 @@ export interface PickupEntity {
   bobPhase: number;
   magnetized: boolean;
   life: number;
+  pickedByP1?: boolean;
+  pickedByP2?: boolean;
 }
 
 export interface ShockwaveRing {
@@ -212,6 +218,7 @@ export interface OverheadEmoteBubble {
   emote: 0 | 1 | 2 | 3 | 4 | 5;
   life: number;
   maxLife: number;
+  coopSlot?: 'p1' | 'p2';
 }
 
 export interface ArenaObstacle {

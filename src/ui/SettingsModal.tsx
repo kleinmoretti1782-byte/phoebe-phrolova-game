@@ -34,13 +34,41 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, metaSave
   };
 
   return (
-    <div className="pointer-events-auto absolute inset-0 z-40 flex items-center justify-center bg-[#3b2820]/70 p-4">
-      <div className="storybook-panel flex w-full max-w-md flex-col gap-4 rounded-[28px] p-6 animate-pop-in">
+    <div className="pointer-events-auto absolute inset-0 z-40 flex items-center justify-center bg-[#3b2820]/78 p-2 sm:p-4">
+      <div className="storybook-panel storybook-scroll flex max-h-[92vh] w-full max-w-md flex-col gap-3 overflow-y-auto rounded-[28px] p-4 sm:p-6 animate-pop-in">
         <div className="flex items-center justify-between">
           <h2 className="text-xl font-black text-ink">设置与节拍校准</h2>
-          <button type="button" onClick={onClose} className="storybook-btn rounded-xl bg-cream p-1.5">
+          <button type="button" onClick={onClose} className="storybook-btn flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl bg-cream p-1.5">
             <X className="h-4 w-4" />
           </button>
+        </div>
+
+        {/* Control mode selector (Auto / Touch / KBM) */}
+        <div className="rounded-2xl border-2 border-ink bg-white p-3">
+          <div className="mb-1.5 text-xs font-black text-ink">操控模式（PC 调试手机布局可切「强制触控」）</div>
+          <div className="grid grid-cols-3 gap-1.5">
+            {(
+              [
+                { id: 'auto', label: '自动检测', desc: '按设备自适应' },
+                { id: 'touch', label: '强制触控', desc: '虚拟摇杆+轮盘' },
+                { id: 'kbm', label: '纯键鼠', desc: 'PC 键帽HUD' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => patch({ controlMode: opt.id })}
+                className={`min-h-[42px] rounded-xl border-2 px-1.5 py-1 text-center transition ${
+                  (settings.controlMode ?? 'auto') === opt.id
+                    ? 'border-ink bg-[#fde047] font-black text-ink'
+                    : 'border-ink/30 bg-cream text-ink-soft hover:bg-[#fef9c3]'
+                }`}
+              >
+                <div className="text-[11px] font-black">{opt.label}</div>
+                <div className="text-[9px] font-bold">{opt.desc}</div>
+              </button>
+            ))}
+          </div>
         </div>
 
         {/* Forgiving beat mode */}
@@ -153,6 +181,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, metaSave
                 <div className="text-[9px] font-bold">{opt.desc}</div>
               </button>
             ))}
+          </div>
+          <div className="mt-2.5 border-t border-ink/15 pt-2">
+            <div className="flex justify-between text-[11px] font-black text-ink">
+              <span>队友特效透明度（联机预留）</span>
+              <span>{Math.round((settings.teammateVfxOpacity ?? 0.75) * 100)}%</span>
+            </div>
+            <input
+              type="range"
+              min={0.2}
+              max={1}
+              step={0.05}
+              value={settings.teammateVfxOpacity ?? 0.75}
+              onChange={(e) => patch({ teammateVfxOpacity: Number(e.target.value) })}
+              className="mt-1 w-full accent-[#a855f7]"
+            />
           </div>
         </div>
 

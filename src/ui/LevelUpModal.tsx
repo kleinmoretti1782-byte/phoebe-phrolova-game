@@ -6,10 +6,16 @@ interface LevelUpModalProps {
   level: number;
   choices: UpgradeChoice[];
   onSelect: (id: UpgradeMetaphorId) => void;
+  coopSync?: {
+    myPicked: boolean;
+    matePicked: boolean;
+    timerSec: number;
+  } | null;
 }
 
-export const LevelUpModal: React.FC<LevelUpModalProps> = ({ level, choices, onSelect }) => {
+export const LevelUpModal: React.FC<LevelUpModalProps> = ({ level, choices, onSelect, coopSync }) => {
   useEffect(() => {
+    if (coopSync?.myPicked) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.code === 'Digit1' && choices[0]) onSelect(choices[0].id);
       else if (e.code === 'Digit2' && choices[1]) onSelect(choices[1].id);
@@ -17,19 +23,33 @@ export const LevelUpModal: React.FC<LevelUpModalProps> = ({ level, choices, onSe
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [choices, onSelect]);
+  }, [choices, onSelect, coopSync?.myPicked]);
 
   return (
-    <div className="pointer-events-auto absolute inset-0 z-30 flex items-center justify-center bg-[#281b28]/55 p-4 backdrop-blur-sm">
-      <div className="storybook-panel picnic-stripe flex w-full max-w-4xl flex-col gap-4 rounded-[32px] p-5 md:p-7 animate-pop-in">
-        <div>
-          <div className="inline-flex items-center gap-1 rounded-full border-2 border-ink bg-[#fde047] px-3 py-0.5 text-xs font-black">
-            <Sparkles className="h-3.5 w-3.5" />深坠异想奇境 · Lv.{level}
+    <div className="pointer-events-auto absolute inset-0 z-30 flex items-center justify-center bg-[#281b28]/78 p-2 sm:p-4">
+      <div className="storybook-panel picnic-stripe storybook-scroll flex max-h-[92vh] w-full max-w-4xl flex-col gap-3 overflow-y-auto rounded-[28px] p-4 sm:gap-4 sm:rounded-[32px] md:p-7 animate-pop-in">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <div className="inline-flex items-center gap-1 rounded-full border-2 border-ink bg-[#fde047] px-3 py-0.5 text-xs font-black">
+              <Sparkles className="h-3.5 w-3.5" />深坠异想奇境 · Lv.{level}
+            </div>
+            <h2 className="mt-1 text-xl font-black text-ink sm:text-2xl">
+              {coopSync?.myPicked ? '✓ 已选定！等待队友完成选卡...' : '选择一枚奇境隐喻！（1 / 2 / 3）'}
+            </h2>
           </div>
-          <h2 className="mt-1 text-2xl font-black text-ink">选择一枚奇境隐喻！（1 / 2 / 3）</h2>
+          {coopSync && (
+            <div className="flex flex-col items-end gap-1">
+              <span className="rounded-full border-2 border-ink bg-[#dc2626] px-3 py-0.5 text-xs font-black text-white">
+                ⏳ {Math.ceil(coopSync.timerSec)}s 后自动选卡
+              </span>
+              <span className={`rounded-full border border-ink px-2.5 py-0.5 text-[11px] font-black ${coopSync.matePicked ? 'bg-[#4ade80] text-[#14532d]' : 'bg-white text-ink-soft'}`}>
+                {coopSync.matePicked ? '✓ 队友已选定' : '等待队友选卡...'}
+              </span>
+            </div>
+          )}
         </div>
 
-        <div className="grid grid-cols-1 gap-3.5 md:grid-cols-3">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           {choices.map((ch, idx) => (
             <div
               key={ch.id}
@@ -62,14 +82,15 @@ export const LevelUpModal: React.FC<LevelUpModalProps> = ({ level, choices, onSe
               </div>
               <button
                 type="button"
+                disabled={Boolean(coopSync?.myPicked)}
                 onClick={() => onSelect(ch.id)}
-                className={`storybook-btn mt-3 w-full rounded-xl py-2 text-sm font-black ${
+                className={`storybook-btn mt-3 w-full rounded-xl py-2 text-sm font-black disabled:opacity-50 ${
                   ch.isMetamorphosis
                     ? 'bg-gradient-to-r from-[#eab308] via-[#facc15] to-[#f59e0b] text-[#422006]'
                     : 'bg-gradient-to-b from-[#ffe066] to-[#f5b942] text-ink'
                 }`}
               >
-                选择 [{idx + 1}] · Lv.{ch.level}
+                {coopSync?.myPicked ? '等待队友选卡...' : `选择 [${idx + 1}] · Lv.${ch.level}`}
               </button>
             </div>
           ))}

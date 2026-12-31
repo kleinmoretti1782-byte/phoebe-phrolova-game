@@ -1,4 +1,5 @@
 import type { CharacterId, EchoId, EmoteIndex, PhoebeStance, SkinId } from '../game/types';
+import type { ActionSpriteManager } from './ActionSpriteManager';
 import type { LoadedAssets } from './AssetLoader';
 
 export type GlowColorKey = 'gold' | 'crimson' | 'cyan' | 'purple' | 'white' | 'orange';
@@ -132,6 +133,44 @@ export interface BlackHoleCollapse {
   maxLife: number;
 }
 
+export type GroundDecalKind = 'glass_crack' | 'burnt_staff' | 'lily_petals' | 'boss_crater';
+
+export interface GroundDecal {
+  kind: GroundDecalKind;
+  x: number;
+  y: number;
+  radius: number;
+  rot: number;
+  color: string;
+  life: number;
+  maxLife: number;
+}
+
+export interface FallingSword {
+  x: number;
+  y: number;
+  angle: number;
+  color: string;
+  life: number;
+  maxLife: number;
+  delay: number;
+}
+
+export interface RequiemCrossState {
+  x: number;
+  y: number;
+  life: number;
+  maxLife: number;
+}
+
+export interface DualCutInState {
+  phoebeSkinId: SkinId;
+  phrolovaSkinId: SkinId;
+  isCoopOverload: boolean;
+  life: number;
+  maxLife: number;
+}
+
 /**
  * VFX 2.0 Engine (Pre-baked Cache Edition):
  * Pre-renders Phoebe's Gothic stained-glass rose circles, Phrolova's glowing musical
@@ -150,14 +189,29 @@ export class VFXEngine {
   public echoProjections: EchoProjection[] = [];
   public stainedDome: StainedDome | null = null;
   public cutIn: CutInState | null = null;
+  public dualCutIn: DualCutInState | null = null;
   public blackHole: BlackHoleCollapse | null = null;
+  public decals: GroundDecal[] = [];
+  public swords: FallingSword[] = [];
+  public requiemCross: RequiemCrossState | null = null;
   public curtainOpen = 0;
 
-  private readonly maxRibbons = 36;
-  private readonly maxLilies = 20;
-  private readonly maxPillars = 24;
-  private readonly maxFeathers = 72;
-  private readonly maxRifts = 18;
+  private maxRibbons = 36;
+  private maxLilies = 20;
+  private maxPillars = 24;
+  private maxFeathers = 72;
+  private maxRifts = 18;
+  private maxDecals = 28;
+
+  public setMobilePerf(isMobile: boolean): void {
+    // 55% VFX pool caps on mobile (Ground Decals, Ribbons, Feathers, Pillars)
+    this.maxDecals = isMobile ? 15 : 28;
+    this.maxRibbons = isMobile ? 20 : 36;
+    this.maxFeathers = isMobile ? 40 : 72;
+    this.maxPillars = isMobile ? 14 : 24;
+    this.maxLilies = isMobile ? 12 : 20;
+    while (this.decals.length > this.maxDecals) this.decals.shift();
+  }
 
   // Pre-baked offscreen caches (built once at init!)
   private roseOuterCache: HTMLCanvasElement;
@@ -347,8 +401,41 @@ export class VFXEngine {
     this.echoProjections.length = 0;
     this.stainedDome = null;
     this.cutIn = null;
+    this.dualCutIn = null;
     this.blackHole = null;
+    this.decals.length = 0;
+    this.swords.length = 0;
+    this.requiemCross = null;
     this.curtainOpen = 0;
+  }
+
+  // --- VFX 3.0 Ground Decals, Sword Rain, Requiem Cross, Dual Cut-in ---
+
+  addGroundDecal(kind: GroundDecalKind, x: number, y: number, radius = 92, color = '#fde047', duration = 4.2): void {
+    if (this.decals.length >= this.maxDecals) this.decals.shift();
+    this.decals.push({ kind, x, y, radius, rot: Math.random() * Math.PI * 2, color, life: duration, maxLife: duration });
+  }
+
+  spawnSwordRain(cx: number, cy: number): void {
+    const offsets = [
+      { dx: -68, ang: -0.28, delay: 0.0, col: '#fde047' },
+      { dx: 0, ang: 0.0, delay: 0.08, col: '#ffffff' },
+      { dx: 68, ang: 0.28, delay: 0.16, col: '#7dd3fc' },
+    ];
+    for (const o of offsets) {
+      this.swords.push({ x: cx + o.dx, y: cy, angle: o.ang, color: o.col, life: 0.58, maxLife: 0.58, delay: o.delay });
+    }
+    this.addGroundDecal('glass_crack', cx, cy, 130, '#fde047', 4.5);
+  }
+
+  spawnRequiemCross(cx: number, cy: number): void {
+    this.requiemCross = { x: cx, y: cy, life: 0.72, maxLife: 0.72 };
+    this.addGroundDecal('burnt_staff', cx, cy, 175, '#ff2a55', 5.0);
+    this.spawnScreenCrack(0.5, 0.5, '#ff2a55', 0.65, 10);
+  }
+
+  triggerDualCutIn(phoebeSkinId: SkinId, phrolovaSkinId: SkinId, isCoopOverload = false, duration = 0.78): void {
+    this.dualCutIn = { phoebeSkinId, phrolovaSkinId, isCoopOverload, life: duration, maxLife: duration };
   }
 
   // --- Spawners ---
@@ -557,6 +644,22 @@ export class VFXEngine {
       this.cutIn.life -= dt;
       if (this.cutIn.life <= 0) this.cutIn = null;
     }
+    if (this.dualCutIn) {
+      this.dualCutIn.life -= dt;
+      if (this.dualCutIn.life <= 0) this.dualCutIn = null;
+    }
+    if (this.requiemCross) {
+      this.requiemCross.life -= dt;
+      if (this.requiemCross.life <= 0) this.requiemCross = null;
+    }
+    for (let i = this.swords.length - 1; i >= 0; i--) {
+      const s = this.swords[i];
+      if (s.delay > 0) { s.delay -= dt; continue; }
+      if ((s.life -= dt) <= 0) this.swords.splice(i, 1);
+    }
+    for (let i = this.decals.length - 1; i >= 0; i--) {
+      if ((this.decals[i].life -= dt) <= 0) this.decals.splice(i, 1);
+    }
     if (this.blackHole) {
       this.blackHole.life -= dt;
       if (this.blackHole.life <= 0) this.blackHole = null;
@@ -719,9 +822,72 @@ export class VFXEngine {
     ctx.restore();
   }
 
+  // --- VFX 3.0 Persistent Ground Decals Pass (drawn beneath characters!) ---
+
+  renderGroundDecals(ctx: CanvasRenderingContext2D): void {
+    for (const d of this.decals) {
+      const alpha = Math.max(0, Math.min(1, d.life / d.maxLife));
+      ctx.save();
+      ctx.translate(d.x, d.y);
+      ctx.rotate(d.rot);
+      ctx.globalAlpha = alpha * 0.62;
+      if (d.kind === 'glass_crack') {
+        ctx.strokeStyle = d.color;
+        ctx.lineWidth = 2.6;
+        for (let i = 0; i < 8; i++) {
+          const a = (i / 8) * Math.PI * 2;
+          ctx.beginPath();
+          ctx.moveTo(0, 0);
+          ctx.lineTo(Math.cos(a + 0.14) * d.radius * 0.48, Math.sin(a + 0.14) * d.radius * 0.48);
+          ctx.lineTo(Math.cos(a) * d.radius, Math.sin(a) * d.radius);
+          ctx.stroke();
+        }
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.arc(0, 0, d.radius * 0.45, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (d.kind === 'burnt_staff') {
+        ctx.strokeStyle = '#18050d';
+        ctx.lineWidth = 3.2;
+        for (let row = -2; row <= 2; row++) {
+          ctx.beginPath();
+          ctx.moveTo(-d.radius, row * 12);
+          ctx.quadraticCurveTo(0, row * 12 + Math.sin(row) * 14, d.radius, row * 12);
+          ctx.stroke();
+        }
+        ctx.strokeStyle = d.color;
+        ctx.lineWidth = 1.6;
+        ctx.strokeRect(-d.radius * 0.45, -24, d.radius * 0.9, 48);
+      } else if (d.kind === 'lily_petals') {
+        ctx.fillStyle = d.color;
+        for (let i = 0; i < 10; i++) {
+          const a = (i / 10) * Math.PI * 2 + i * 0.3;
+          const r = d.radius * (0.25 + ((i * 37) % 70) / 100);
+          ctx.save();
+          ctx.translate(Math.cos(a) * r, Math.sin(a) * r * 0.72);
+          ctx.rotate(a);
+          ctx.beginPath();
+          ctx.ellipse(0, 0, 10, 4, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+      } else {
+        ctx.fillStyle = 'rgba(20, 14, 18, 0.48)';
+        ctx.strokeStyle = d.color;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, d.radius, d.radius * 0.65, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+  }
+
   // --- World-Space VFX Render Pass ---
 
-  renderWorldVFX(ctx: CanvasRenderingContext2D, assets: LoadedAssets, timeSec: number, isBloom = false): void {
+  renderWorldVFX(ctx: CanvasRenderingContext2D, assets: LoadedAssets, timeSec: number, isBloom = false, actionSprites?: ActionSpriteManager): void {
     // 1. Stained Glass Sky Dome (pre-baked drawImage!)
     if (this.stainedDome) {
       this.drawGothicRoseWindow(
@@ -838,16 +1004,15 @@ export class VFXEngine {
       }
     }
 
-    // 6. Bezier Ribbon Trails
+    // 6. VFX 3.0 3-Layer Anime Bezier Ribbon Trails (Dark Outline + Theme Flow + White Core!)
     for (const rb of this.ribbons) {
       if (rb.nodes.length < 3) continue;
       const alpha = Math.max(0, rb.life / rb.maxLife);
+      const midW = rb.nodes[Math.floor(rb.nodes.length / 2)].width;
       ctx.save();
       ctx.globalAlpha = alpha;
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
-      ctx.strokeStyle = rb.edgeColor;
-      ctx.lineWidth = rb.nodes[Math.floor(rb.nodes.length / 2)].width * (isBloom ? 1.45 : 1.0);
       ctx.beginPath();
       ctx.moveTo(rb.nodes[0].x, rb.nodes[0].y);
       for (let i = 1; i < rb.nodes.length - 1; i++) {
@@ -857,13 +1022,93 @@ export class VFXEngine {
       }
       const last = rb.nodes[rb.nodes.length - 1];
       ctx.lineTo(last.x, last.y);
-      ctx.stroke();
-      if (!isBloom) {
+      if (isBloom) {
+        ctx.strokeStyle = rb.edgeColor;
+        ctx.lineWidth = midW * 1.48;
+        ctx.stroke();
+      } else {
+        // Layer 1: dark comic outer edge
         ctx.strokeStyle = rb.coreColor;
-        ctx.lineWidth = Math.max(2, rb.nodes[Math.floor(rb.nodes.length / 2)].width * 0.42);
+        ctx.lineWidth = midW * 1.24;
+        ctx.stroke();
+        // Layer 2: vibrant theme energy stream
+        ctx.strokeStyle = rb.edgeColor;
+        ctx.lineWidth = midW * 0.86;
+        ctx.stroke();
+        // Layer 3: blazing white core highlight
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = Math.max(2, midW * 0.28);
         ctx.stroke();
       }
       ctx.restore();
+    }
+
+    // 6b. Phoebe Derived 【星辉审判 · 哥特圣剑雨】
+    for (const sw of this.swords) {
+      if (sw.delay > 0) continue;
+      const t = 1 - sw.life / sw.maxLife;
+      const drop = Math.min(1, t / 0.24);
+      const alpha = t < 0.7 ? 1 : Math.max(0, (1 - t) / 0.3);
+      const sy = sw.y - (1 - drop) * 340;
+      if (isBloom) {
+        this.drawGlow(ctx, 'gold', sw.x, sy - 60, 72, alpha * 0.75);
+        continue;
+      }
+      ctx.save();
+      ctx.translate(sw.x, sy);
+      ctx.rotate(sw.angle);
+      ctx.globalAlpha = alpha * 0.92;
+      // Blade outline -> stained-glass body -> blazing white core
+      ctx.fillStyle = '#1e293b';
+      ctx.beginPath();
+      ctx.moveTo(0, 10); ctx.lineTo(-17, -140); ctx.lineTo(0, -195); ctx.lineTo(17, -140); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = sw.color;
+      ctx.beginPath();
+      ctx.moveTo(0, 4); ctx.lineTo(-12, -138); ctx.lineTo(0, -186); ctx.lineTo(12, -138); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(-3.5, -172, 7, 168);
+      // Gothic crossguard
+      ctx.fillStyle = '#fde047';
+      ctx.strokeStyle = '#422006';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.roundRect(-36, -152, 72, 12, 4);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 6c. Phrolova Ultimate Derived 【终章 · 安魂交叉斩】+ giant Hecate phase2 phantom!
+    if (this.requiemCross) {
+      const rc = this.requiemCross;
+      const t = 1 - rc.life / rc.maxLife;
+      const alpha = Math.sin(Math.min(1, t * 1.1) * Math.PI);
+      const hecP2 = actionSprites?.getBossFrame('boss_hecate', 'phase2') ?? assets.echoes.nightmare_hecate;
+      if (!isBloom) {
+        ctx.save();
+        ctx.translate(rc.x, rc.y - 38);
+        ctx.globalAlpha = alpha * 0.56;
+        const hs = 360 * (1 + t * 0.14);
+        ctx.drawImage(hecP2, -hs / 2, -hs / 2, hs, hs);
+        ctx.restore();
+      }
+      for (const ang of [-0.72, 0.72]) {
+        ctx.save();
+        ctx.translate(rc.x, rc.y - 20);
+        ctx.rotate(ang);
+        ctx.globalAlpha = Math.max(0, 1 - t * 0.85);
+        const len = 1350;
+        const thick = (isBloom ? 56 : 36) * (1 - t * 0.45);
+        if (!isBloom) {
+          ctx.fillStyle = '#140008';
+          ctx.fillRect(-len / 2, -thick * 0.65, len, thick * 1.3);
+        }
+        ctx.fillStyle = '#ff2a55';
+        ctx.fillRect(-len / 2, -thick * 0.42, len, thick * 0.84);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(-len / 2, -thick * 0.14, len, thick * 0.28);
+        ctx.restore();
+      }
     }
 
     // 7. Burning Red-Black Rift Slashes
@@ -968,7 +1213,7 @@ export class VFXEngine {
 
   // --- Screen-Space Overlay Pass (Opera Curtains, Shatter Cracks, Cut-ins) ---
 
-  renderScreenOverlays(ctx: CanvasRenderingContext2D, assets: LoadedAssets, viewW: number, viewH: number): void {
+  renderScreenOverlays(ctx: CanvasRenderingContext2D, assets: LoadedAssets, viewW: number, viewH: number, actionSprites?: ActionSpriteManager): void {
     // 1. Descending Crimson Opera Theater Curtains
     if (this.curtainOpen > 0.02) {
       const h = Math.round(54 * this.curtainOpen);
@@ -1042,8 +1287,9 @@ export class VFXEngine {
       ctx.lineWidth = 6;
       ctx.strokeRect(-viewW, -bandH * 0.5, viewW * 2, bandH);
 
-      const isDefaultSkin = !ci.skinId || ci.skinId === 'phoebe_default' || ci.skinId === 'phrolova_default';
-      const portrait = isDefaultSkin ? assets.sprites[ci.char].front : assets.skins[ci.skinId!];
+      const skinId = ci.skinId ?? (ci.char === 'phoebe' ? 'phoebe_default' : 'phrolova_default');
+      // ZERO-FLASHBACK: use THIS skin's own ultimate.png first, fallback ONLY to THIS skin's static sheet!
+      const portrait = actionSprites?.getHeroFrame(skinId, 'ultimate') ?? assets.skins[skinId];
       const pScale = 0.85 + slide * 0.28;
       const ph = 250 * pScale;
       const pw = ph * (portrait.width / Math.max(1, portrait.height));
@@ -1060,6 +1306,54 @@ export class VFXEngine {
       ctx.font = '900 20px "PingFang SC", sans-serif';
       ctx.fillStyle = isPhoebe ? '#075985' : '#fda4af';
       ctx.fillText(ci.subtitle, -82, 28);
+      ctx.restore();
+    }
+
+    // 4. Dual-Portrait Diagonal Cut-in for `G` 【圣光与终末 · 交响核爆】!
+    if (this.dualCutIn) {
+      const dc = this.dualCutIn;
+      const p = 1 - dc.life / dc.maxLife;
+      const slide = p < 0.14 ? p / 0.14 : p > 0.82 ? (1 - p) / 0.18 : 1;
+      const bandH = 260 * slide;
+
+      ctx.save();
+      ctx.translate(viewW * 0.5, viewH * 0.44);
+      ctx.rotate(-0.06);
+      // Split gold left / crimson right theater banner!
+      ctx.fillStyle = 'rgba(250, 204, 21, 0.94)';
+      ctx.fillRect(-viewW, -bandH * 0.5, viewW, bandH);
+      ctx.fillStyle = 'rgba(136, 19, 55, 0.95)';
+      ctx.fillRect(0, -bandH * 0.5, viewW, bandH);
+      ctx.strokeStyle = dc.isCoopOverload ? '#7dd3fc' : '#ffffff';
+      ctx.lineWidth = 7;
+      ctx.strokeRect(-viewW, -bandH * 0.5, viewW * 2, bandH);
+
+      // Divider energy bolt
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(-5, -bandH * 0.52, 10, bandH * 1.04);
+
+      // ZERO-FLASHBACK: strictly read BOTH worn skins' ultimate.png (fallback ONLY to own skin sheet!)
+      const pImg = actionSprites?.getHeroFrame(dc.phoebeSkinId, 'ultimate') ?? assets.skins[dc.phoebeSkinId];
+      const rImg = actionSprites?.getHeroFrame(dc.phrolovaSkinId, 'ultimate') ?? assets.skins[dc.phrolovaSkinId];
+      const ph = 290 * (0.85 + slide * 0.22);
+      const pw = ph * (pImg.width / Math.max(1, pImg.height));
+      const rh = 290 * (0.85 + slide * 0.22);
+      const rw = rh * (rImg.width / Math.max(1, rImg.height));
+      ctx.drawImage(pImg, -190 - pw * 0.55, -ph * 0.52, pw, ph);
+      ctx.drawImage(rImg, 190 - rw * 0.45, -rh * 0.52, rw, rh);
+
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = '900 40px "PingFang SC", "Microsoft YaHei UI", sans-serif';
+      ctx.strokeStyle = '#18050d';
+      ctx.lineWidth = 8;
+      const title = dc.isCoopOverload ? '超载 · 圣光与终末双倍核爆!!' : '圣光与终末 · 交响核爆';
+      ctx.strokeText(title, 0, -14);
+      ctx.fillStyle = '#fef08a';
+      ctx.fillText(title, 0, -14);
+      ctx.font = '900 18px "PingFang SC", sans-serif';
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(dc.isCoopOverload ? 'CO-OP OVERLOAD ×200%' : 'DUAL RESONANCE FINALE', 0, 28);
       ctx.restore();
     }
   }

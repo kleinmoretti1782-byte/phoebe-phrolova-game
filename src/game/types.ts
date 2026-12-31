@@ -254,6 +254,8 @@ export interface ConcertoSplash {
 
 export type VfxQuality = 'ultra' | 'standard' | 'performance';
 
+export type ControlMode = 'auto' | 'touch' | 'kbm';
+
 export interface GameSettings {
   forgivingBeat: boolean;
   audioOffsetMs: number;
@@ -264,6 +266,8 @@ export interface GameSettings {
   screenShake: boolean;
   showComboHints: boolean;
   vfxQuality: VfxQuality;
+  teammateVfxOpacity: number; // 0.2..1.0 (pre-wired for co-op teammate VFX clarity)
+  controlMode: ControlMode; // auto / touch / kbm
 }
 
 export interface MetaUpgrades {
@@ -357,6 +361,8 @@ export interface MetaSave {
   hologramClears: number;
   hologramBestStars: number;
   hologramBestTimeSec: number;
+  coopHologramBestStars: number;
+  coopHologramBestTimeSec: number;
   towerBestFloor: number;
   towerBestStars: number;
   redMobKills: number;
@@ -425,12 +431,33 @@ export interface RunSummary {
   equippedPhoebeWeapon: { id: WeaponId; refine: number } | null;
   equippedPhrolovaWeapon: { id: WeaponId; refine: number } | null;
   newlyUnlockedAchievements: string[];
+  coopSummary?: CoopRunSummary;
+}
+
+export interface CoopPlayerRecap {
+  slot: 'p1' | 'p2';
+  char: CharacterId;
+  skinId: SkinId;
+  weaponId: WeaponId | null;
+  weaponRefine: number;
+  damage: number;
+  parries: number;
+  perfectDodges: number;
+  rescues: number;
+  peakDps: number;
+}
+
+export interface CoopRunSummary {
+  roomCode: string;
+  p1: CoopPlayerRecap;
+  p2: CoopPlayerRecap;
+  overloadCount: number;
 }
 
 export interface RadarDot {
   nx: number;
   ny: number;
-  kind: 'player' | 'boss' | 'elite' | 'enemy' | 'shiny' | 'red120' | 'echo_drop' | 'spotlight' | 'chest';
+  kind: 'player' | 'teammate' | 'boss' | 'elite' | 'enemy' | 'shiny' | 'red120' | 'echo_drop' | 'spotlight' | 'chest';
   r?: number;
 }
 
@@ -463,8 +490,16 @@ export interface HudSnapshot {
   phoebeHeavyReady: boolean;
   phoebeGliding: boolean;
   phoebeStamina: number; // 0..100
+  phoebeShieldActive: boolean;
+  phoebeShieldCd: number;
+  phrolovaWaltzCd: number;
+  requiemReady: boolean;
+  dualUltCharge: number; // 0..100 (G key dual ultimate!)
+  phoebeMirrorCombo: number; // 0..3 -> 4th hit in Mirror Ring triggers Sword Rain!
   grappleReady: boolean;
   grappleLockedBoss: boolean;
+  hasGrappleTarget: boolean;
+  hasParryThreatNear: boolean;
   aegisReady: boolean;
   // Phrolova circuit
   phrolovaNotes: PhrolovaNoteType[]; // max 6
@@ -565,6 +600,53 @@ export interface HudSnapshot {
   metaphors: Array<{ id: UpgradeMetaphorId; level: number }>;
   summary: RunSummary | null;
   isEndless: boolean;
+  // v3.2 Milestone 3 & 4: 2P Co-op HUD, Rules, Downed Rescue & Dual Overload Telemetry
+  coopActive?: boolean;
+  coopRole?: 'none' | 'host' | 'client';
+  coopRoomCode?: string;
+  coopRttMs?: number;
+  coopTeammate?: {
+    slot: 'P1' | 'P2';
+    char: CharacterId;
+    skinId: SkinId;
+    hp: number;
+    maxHp: number;
+    downedSec?: number;
+  } | null;
+  coopIntermissionReady?: { p1: boolean; p2: boolean };
+  coopTowerVote?: {
+    p1: 'tune' | 'metamorph' | 'skewer' | null;
+    p2: 'tune' | 'metamorph' | 'skewer' | null;
+    p1Char: CharacterId;
+    p2Char: CharacterId;
+    timerSec: number;
+  } | null;
+  coopTrainingDps?: {
+    p1Dps3s: number;
+    p1Total: number;
+    p2Dps3s: number;
+    p2Total: number;
+    teamDps3s: number;
+    teamTotal: number;
+  } | null;
+  coopLevelUp?: {
+    level: number;
+    choices: UpgradeChoice[];
+    myPicked: boolean;
+    matePicked: boolean;
+    timerSec: number;
+  } | null;
+  coopDownedSelf?: { timerSec: number; maxSec: number; rescueProgress: number } | null;
+  coopDownedMate?: {
+    slot: 'P1' | 'P2';
+    timerSec: number;
+    maxSec: number;
+    rescueProgress: number;
+    canRescueNow: boolean;
+  } | null;
+  coopOverloadBanner?: { initiatorSlot: 'P1' | 'P2'; timerSec: number; isInitiator: boolean } | null;
+  coopDualChargeP1?: number;
+  coopDualChargeP2?: number;
 }
 
 export const WORLD_W = 2800;

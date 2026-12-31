@@ -1,8 +1,24 @@
+import { ActionSpriteManager, mapBossEchoToActionId, type PhoebeActionPose, type PhrolovaActionPose } from '../engine/ActionSpriteManager';
 import { loadGameAssets, type LoadedAssets } from '../engine/AssetLoader';
+import { isTouchMobileDevice, resolveTouchMode } from '../utils/device';
 import { AudioBeatEngine } from '../engine/AudioBeatEngine';
 import { CameraDirector } from '../engine/CameraDirector';
 import { GameLoop } from '../engine/GameLoop';
-import { InputManager } from '../engine/InputManager';
+import { INPUT_BIT, InputManager, type InputSnapshot } from '../engine/InputManager';
+import {
+  CoopNetwork,
+  type CoopConnectionStatus,
+  type CoopPacket,
+  type CoopPlayerProfile,
+  type CoopRole,
+  type CoopVfxEvent,
+  type CoopWorldSnapshot,
+} from '../net/CoopNetwork';
+import {
+  CoopSyncManager,
+  createCoopCombatant,
+  type CoopCombatantState,
+} from '../net/CoopSyncManager';
 import { ParticleSystem } from '../engine/ParticleSystem';
 import { SeededRNG, getDailySeed } from '../engine/SeededRNG';
 import { SpatialHash } from '../engine/SpatialHash';
@@ -53,7 +69,7 @@ import {
   createHologramPresetEchoes,
   type HologramConfig,
 } from './ModeController';
-import { Renderer } from './Renderer';
+import { Renderer, type CoopHeroRenderItem } from './Renderer';
 import { StyleSystem } from './StyleSystem';
 import { TetherPhysics } from './TetherPhysics';
 import { ALL_METAPHOR_IDS, BOSS_ECHO_META, METAPHOR_DEFS } from './UpgradePool';
@@ -116,6 +132,7 @@ export class GameEngine {
   public readonly audio = new AudioBeatEngine();
   private readonly particles = new ParticleSystem(WORLD_W, WORLD_H);
   private readonly vfx = new VFXEngine();
+  private readonly actionSprites = new ActionSpriteManager();
   private readonly camera = new CameraDirector();
   private readonly enemyHash = new SpatialHash<EchoEnemyEntity>(112);
   private readonly queryBuf: EchoEnemyEntity[] = [];
@@ -176,6 +193,65 @@ export class GameEngine {
   private hecateExtendedSec = 0;
   private lilyNodes: LilyNode[] = [];
   private forceAllMetamorph = false;
+
+  // v3.2 Milestone 1: Zero-flashback Action Poses, Weapon Choreography & 5 New Skills
+  private phoebeActionPose: PhoebeActionPose = 'idle';
+  private phoebeActionTimer = 0;
+  private phoebeFacingLeft = false;
+  private phoebeWeaponSwing = 0;
+  private phoebeAimAngle = 0;
+  private phoebeShieldTimer = 0;
+  private phoebeShieldCd = 0;
+  private phoebeMirrorCombo = 0;
+
+  private phrolovaActionPose: PhrolovaActionPose = 'idle';
+  private phrolovaActionTimer = 0;
+  private phrolovaFacingLeft = false;
+  private phrolovaWeaponSwing = 0;
+  private phrolovaAimAngle = 0;
+  private phrolovaWaltzCd = 0;
+  private requiemUsedThisUlt = false;
+
+  private dualUltCharge = 0; // 0..100 shared G Dual Ultimate gauge!
+  // v3.2 Milestone 2: Mobile touch mode, smart soft lock-on & perf tiering
+  private touchMode = false;
+  private mobilePerf = false;
+  private lockedTarget: EchoEnemyEntity | null = null;
+  private lastMoveDirX = 1;
+  private lastMoveDirY = 0;
+
+  // v3.2 Milestone 3: Zero-Backend PeerJS 2P Co-op & 25Hz Sync Engine
+  public readonly coopNet = new CoopNetwork();
+  private readonly coopSync = new CoopSyncManager();
+  public coopActive = false;
+  public coopRole: CoopRole = 'none';
+  private coopP1: CoopCombatantState | null = null;
+  private coopP2: CoopCombatantState | null = null;
+  private coopOverloadWindowSec = 0;
+  private coopOverloadInitiator: 'p1' | 'p2' | null = null;
+  private coopOverloadCount = 0;
+  private coopIntermissionP1Ready = false;
+  private coopIntermissionP2Ready = false;
+  private coopTowerVoteP1: 'tune' | 'metamorph' | 'skewer' | null = null;
+  private coopTowerVoteP2: 'tune' | 'metamorph' | 'skewer' | null = null;
+  private coopTowerVoteSec = 0;
+  private coopLevelUpActive = false;
+  private coopLevelUpSec = 0;
+  private coopLevelUpP1Done = false;
+  private coopLevelUpP2Done = false;
+  private coopLevelUpP2Choices: UpgradeChoice[] = [];
+  // Client-side synced Milestone 4 UI state
+  private coopClientIntermissionReady = { p1: false, p2: false };
+  private coopClientTowerVote: { p1: 'tune' | 'metamorph' | 'skewer' | null; p2: 'tune' | 'metamorph' | 'skewer' | null; sec: number } | null = null;
+  private coopClientOverloadPrompt: { initiator: 'p1' | 'p2'; sec: number } | null = null;
+  private coopClientLevelUp: { level: number; choices: UpgradeChoice[]; myPicked: boolean; matePicked: boolean; timerSec: number } | null = null;
+  private coopClientDummyDps: { p1: number; p1Tot: number; p2: number; p2Tot: number } | null = null;
+  private coopObservers: {
+    onStatus?: (status: CoopConnectionStatus, role: CoopRole, roomCode: string, errorMsg?: string) => void;
+    onRtt?: (rttMs: number) => void;
+    onLobbyPacket?: (pkt: CoopPacket) => void;
+    onPeerDisconnected?: (reason: string) => void;
+  } = {};
 
   // Arena Grapple (`T`)
   private grappleAnchors: GrappleAnchor[] = [];
@@ -305,7 +381,9 @@ export class GameEngine {
     if (!parent) return;
     this.viewW = Math.max(320, parent.clientWidth);
     this.viewH = Math.max(240, parent.clientHeight);
-    this.dpr = Math.min(2, window.devicePixelRatio || 1);
+    // Mobile DPR hard-capped at 1.5x to keep 60fps smooth & cool; PC up to 2x!
+    const useMobileDpr = this.mobilePerf || isTouchMobileDevice();
+    this.dpr = useMobileDpr ? Math.min(window.devicePixelRatio || 1, 1.5) : Math.min(window.devicePixelRatio || 1, 2);
     this.canvas.width = Math.round(this.viewW * this.dpr);
     this.canvas.height = Math.round(this.viewH * this.dpr);
     this.canvas.style.width = `${this.viewW}px`;
@@ -321,10 +399,30 @@ export class GameEngine {
     this.onHudUpdate = onHudUpdate;
     this.onAssetsReady = onAssetsReady;
     this.audio.setSettings(this.settings);
+    this.syncTouchAndMobilePerf();
     this.rebuildArena();
     this.onResize();
     window.addEventListener('resize', this.onResize);
     this.input.attach(this.canvas);
+    this.coopNet.setCallbacks({
+      onStatusChange: (status, role, roomCode, errorMsg) => {
+        this.coopObservers.onStatus?.(status, role, roomCode, errorMsg);
+        this.emitHud();
+      },
+      onRttUpdate: (rttMs) => {
+        this.coopObservers.onRtt?.(rttMs);
+      },
+      onPacket: (pkt) => this.handleCoopPacket(pkt),
+      onPeerDisconnected: (reason) => {
+        if (this.coopActive && this.phase === 'playing') {
+          this.phase = 'paused';
+          this.audio.pause();
+          this.camera.reset(this.getShakeDomTargets());
+          this.emitHud();
+        }
+        this.coopObservers.onPeerDisconnected?.(reason);
+      },
+    });
   }
 
   private rebuildArena(): void {
@@ -341,6 +439,9 @@ export class GameEngine {
     if (this.disposed) return;
     this.assets = assets;
     this.renderer = new Renderer(assets);
+    // Lazily preload & decode ONLY the currently worn skins (zero-flashback!)
+    void this.actionSprites.preloadSkin(this.metaSave.equippedSkins.phoebe);
+    void this.actionSprites.preloadSkin(this.metaSave.equippedSkins.phrolova);
     this.onAssetsReady?.(assets);
     this.loop = new GameLoop((dt) => this.fixedUpdate(dt), () => this.render());
     this.loop.start();
@@ -349,10 +450,160 @@ export class GameEngine {
 
   dispose(): void {
     this.disposed = true;
+    this.coopNet.disconnect(true);
     this.loop?.stop();
     this.audio.dispose();
     this.input.detach();
     window.removeEventListener('resize', this.onResize);
+  }
+
+  public setCoopObservers(obs: {
+    onStatus?: (status: CoopConnectionStatus, role: CoopRole, roomCode: string, errorMsg?: string) => void;
+    onRtt?: (rttMs: number) => void;
+    onLobbyPacket?: (pkt: CoopPacket) => void;
+    onPeerDisconnected?: (reason: string) => void;
+  }): void {
+    this.coopObservers = obs;
+  }
+
+  public teardownCoopSession(disconnectNet = true): void {
+    if (disconnectNet) {
+      this.coopNet.disconnect();
+    }
+    this.coopActive = false;
+    this.coopRole = 'none';
+    this.coopP1 = null;
+    this.coopP2 = null;
+    this.coopOverloadWindowSec = 0;
+    this.coopOverloadInitiator = null;
+    this.coopOverloadCount = 0;
+    this.coopIntermissionP1Ready = false;
+    this.coopIntermissionP2Ready = false;
+    this.coopTowerVoteP1 = null;
+    this.coopTowerVoteP2 = null;
+    this.coopTowerVoteSec = 0;
+    this.coopLevelUpActive = false;
+    this.coopLevelUpSec = 0;
+    this.coopLevelUpP1Done = false;
+    this.coopLevelUpP2Done = false;
+    this.coopLevelUpP2Choices = [];
+    this.coopClientIntermissionReady = { p1: false, p2: false };
+    this.coopClientTowerVote = null;
+    this.coopClientOverloadPrompt = null;
+    this.coopClientLevelUp = null;
+    this.coopClientDummyDps = null;
+    this.coopSync.reset();
+  }
+
+  /** Host smoothly converts an interrupted 2P match back to 1P single-player without losing progress! */
+  public convertCoopToSinglePlayer(): void {
+    if (this.coopP1) {
+      const p1 = this.coopP1;
+      this.leader = p1.char;
+      this.hp = Math.max(25, Math.round(p1.hp));
+      this.maxHp = p1.maxHp;
+      if (p1.char === 'phoebe') {
+        this.phoebe.x = p1.entity.x;
+        this.phoebe.y = p1.entity.y;
+        this.phrolova.x = p1.entity.x + 58;
+        this.phrolova.y = p1.entity.y + 12;
+        this.phoebeStance = p1.stance;
+        this.phoebePrayer = p1.prayer;
+        this.phoebeFervor = p1.fervor;
+      } else {
+        this.phrolova.x = p1.entity.x;
+        this.phrolova.y = p1.entity.y;
+        this.phoebe.x = p1.entity.x - 58;
+        this.phoebe.y = p1.entity.y - 12;
+        this.phrolovaNotes = [...p1.notes];
+        this.phrolovaAftersound = p1.aftersound;
+        this.phrolovaTuned = p1.tuned;
+      }
+    }
+    this.teardownCoopSession(true);
+    this.phase = 'playing';
+    this.loop?.resetClock();
+    this.input.clearPending();
+    this.audio.resume();
+    this.pushJudgment('已无缝转为单人模式继续战斗!', '#4ade80');
+    this.emitHud();
+  }
+
+  public startCoopMatch(
+    role: 'host' | 'client',
+    seed: string,
+    mode: GameMode,
+    difficulty: DifficultyId,
+    p1Profile: CoopPlayerProfile,
+    p2Profile: CoopPlayerProfile,
+    crisisIds: string[] = []
+  ): void {
+    const hologramCfg =
+      mode === 'hologram_rush'
+        ? { crisisIds, metamorphIds: [...(p1Profile.metamorphIds ?? [])] }
+        : undefined;
+    this.resetGameSession(seed, mode, difficulty, 1, false, { hologram: hologramCfg }, true);
+    this.coopActive = true;
+    this.coopRole = role;
+    this.coopSync.reset();
+    this.coopOverloadWindowSec = 0;
+    this.coopOverloadInitiator = null;
+    this.coopOverloadCount = 0;
+    this.coopIntermissionP1Ready = false;
+    this.coopIntermissionP2Ready = false;
+    this.coopTowerVoteP1 = null;
+    this.coopTowerVoteP2 = null;
+    this.coopTowerVoteSec = 0;
+    this.coopLevelUpActive = false;
+    this.coopLevelUpSec = 0;
+    this.coopLevelUpP1Done = false;
+    this.coopLevelUpP2Done = false;
+    this.coopLevelUpP2Choices = [];
+    this.coopClientIntermissionReady = { p1: false, p2: false };
+    this.coopClientTowerVote = null;
+    this.coopClientOverloadPrompt = null;
+    this.coopClientLevelUp = null;
+    this.coopClientDummyDps = null;
+
+    // Lazy-preload BOTH players' chosen skins immediately (Zero-Flashback!)
+    void this.actionSprites.preloadSkin(p1Profile.skinId);
+    void this.actionSprites.preloadSkin(p2Profile.skinId);
+
+    this.coopP1 = createCoopCombatant(p1Profile, WORLD_W / 2 - 64, WORLD_H / 2, this.maxHp);
+    this.coopP2 = createCoopCombatant(p2Profile, WORLD_W / 2 + 64, WORLD_H / 2 + 12, this.maxHp);
+    if (mode === 'training') {
+      this.coopP1.dualCharge = 50;
+      this.coopP2.dualCharge = 50;
+    }
+
+    // Mode 1 Co-op dynamic 1.6x enemy HP scaling for initial starter wave!
+    if (role === 'host' && mode !== 'training' && mode !== 'tutorial') {
+      for (const e of this.enemies) this.scaleCoopEnemyHp(e);
+      if (this.boss) this.scaleCoopEnemyHp(this.boss);
+    }
+    this.leader = role === 'host' ? p1Profile.char : p2Profile.char;
+
+    if (role === 'client') {
+      // Guest renders 25Hz authoritative snapshots interpolated to 60fps
+      this.enemies = [];
+      this.boss = null;
+      this.projectiles = [];
+    }
+
+    const me = role === 'host' ? this.coopP1 : this.coopP2;
+    this.camX = me.entity.x - this.viewW / 2;
+    this.camY = me.entity.y - this.viewH / 2;
+    this.banter.triggerPair(
+      1,
+      2,
+      {
+        phoebe: `2P 联机共斗开启！房间 ${this.coopNet.roomCode}！`,
+        phrolova: '独立镜头已锁定，出屏有边缘方位箭头指引。',
+      },
+      4.0,
+      1.0
+    );
+    this.emitHud();
   }
 
   getLoadedAssets(): LoadedAssets | null { return this.assets; }
@@ -362,8 +613,61 @@ export class GameEngine {
     this.deathShakeTimer = 0;
     this.camera.reset(this.getShakeDomTargets());
   }
-  updateSettings(next: GameSettings): void { this.settings = { ...next }; saveSettings(this.settings); this.audio.setSettings(this.settings); this.emitHud(); }
-  setMetaSave(next: MetaSave): void { this.metaSave = next; saveMetaSave(next); this.emitHud(); }
+  updateSettings(next: GameSettings): void {
+    this.settings = { ...next };
+    saveSettings(this.settings);
+    this.audio.setSettings(this.settings);
+    this.syncTouchAndMobilePerf();
+    this.emitHud();
+  }
+
+  public syncTouchAndMobilePerf(): void {
+    const nextTouch = resolveTouchMode(this.settings.controlMode ?? 'auto');
+    const nextMobilePerf = isTouchMobileDevice() || nextTouch;
+    const changed = nextTouch !== this.touchMode || nextMobilePerf !== this.mobilePerf;
+    this.touchMode = nextTouch;
+    this.mobilePerf = nextMobilePerf;
+    this.particles.setMobilePerf(nextMobilePerf);
+    this.vfx.setMobilePerf(nextMobilePerf);
+    if (changed) this.onResize();
+  }
+
+  /**
+   * Smart Soft Lock-On for touch mode:
+   * Priority: Staggered Boss > Normal Boss > Red-120 / Elite > Nearest mob visible on screen.
+   */
+  private resolveSmartSoftLock(hero: CharacterEntity): EchoEnemyEntity | null {
+    if (!this.touchMode) return null;
+    const pad = 90;
+    const minX = this.camX - pad;
+    const maxX = this.camX + this.viewW + pad;
+    const minY = this.camY - pad;
+    const maxY = this.camY + this.viewH + pad;
+    let best: EchoEnemyEntity | null = null;
+    let bestScore = -1e9;
+    for (const e of this.allLivingTargets()) {
+      if (e.hp <= 0 || e.mimicDisguised) continue;
+      const d = Math.hypot(e.x - hero.x, e.y - hero.y);
+      if (d > 760) continue;
+      const onScreen = e.x >= minX && e.x <= maxX && e.y >= minY && e.y <= maxY;
+      if (!onScreen && d > 520) continue;
+      const tier =
+        e.isBoss && e.staggerTimer > 0 ? 4000 :
+        e.isBoss ? 3000 :
+        e.isRed120 || e.isElite ? 2000 : 1000;
+      const score = tier - d;
+      if (score > bestScore) { bestScore = score; best = e; }
+    }
+    return best;
+  }
+  setMetaSave(next: MetaSave): void {
+    this.metaSave = next;
+    saveMetaSave(next);
+    // Immediately lazy-preload newly equipped skins so swapping skins never flashes!
+    void this.actionSprites.preloadSkin(next.equippedSkins.phoebe);
+    void this.actionSprites.preloadSkin(next.equippedSkins.phrolova);
+    this.emitHud();
+  }
 
   private makeHero(id: CharacterId, x: number, y: number): CharacterEntity {
     return { id, x, y, vx: 0, vy: 0, radius: 22, dodgeTimer: 0, dodgeCooldown: 0, dodgeDirX: 1, dodgeDirY: 0, invulnTimer: 0, hitFlash: 0, afterimages: [] };
@@ -394,8 +698,12 @@ export class GameEngine {
     difficulty: DifficultyId = 'inferno',
     initialStage: BiomeStage = 1,
     forceAllMetamorph = false,
-    debugFlags?: { richTune?: boolean; startInRest?: boolean; hologram?: HologramConfig }
+    debugFlags?: { richTune?: boolean; startInRest?: boolean; hologram?: HologramConfig },
+    keepCoop = false
   ): void {
+    if (!keepCoop) {
+      this.teardownCoopSession(false);
+    }
     this.audio.unlock();
     this.audio.stop();
     const rich = Boolean(debugFlags?.richTune || debugFlags?.startInRest);
@@ -463,6 +771,21 @@ export class GameEngine {
     this.grappleCooldown = 0;
     this.lilyNodes = [];
     this.hecateExtendedSec = 0;
+    this.phoebeActionPose = 'idle';
+    this.phoebeActionTimer = 0;
+    this.phoebeWeaponSwing = 0;
+    this.phoebeShieldTimer = 0;
+    this.phoebeShieldCd = 0;
+    this.phoebeMirrorCombo = 0;
+    this.phrolovaActionPose = 'idle';
+    this.phrolovaActionTimer = 0;
+    this.phrolovaWeaponSwing = 0;
+    this.phrolovaWaltzCd = 0;
+    this.requiemUsedThisUlt = false;
+    this.dualUltCharge = mode === 'training' ? 50 : 0;
+    // Lazy-preload current equipped skins' 6-pose action frames!
+    void this.actionSprites.preloadSkin(this.metaSave.equippedSkins.phoebe);
+    void this.actionSprites.preloadSkin(this.metaSave.equippedSkins.phrolova);
 
     this.phrolovaNotes = [];
     this.phrolovaAftersound = 0;
@@ -627,6 +950,11 @@ export class GameEngine {
   }
 
   toggleLoadout(): void {
+    // Co-op strict rule: pressing C during live 2P battle NEVER pauses simulation!
+    if (this.coopActive) {
+      window.dispatchEvent(new CustomEvent('ww-coop-toggle-loadout'));
+      return;
+    }
     if (this.phase === 'playing') {
       this.phase = 'loadout';
       this.camera.reset(this.getShakeDomTargets());
@@ -781,29 +1109,117 @@ export class GameEngine {
 
   enterIntermission(nextStage: BiomeStage): void {
     this.intermissionActive = true;
-    this.intermissionSec = 18;
+    this.intermissionSec = this.coopActive ? 30 : 18;
     this.intermissionNextStage = nextStage;
+    this.coopIntermissionP1Ready = false;
+    this.coopIntermissionP2Ready = false;
     this.enemies = [];
     this.boss = null;
     this.projectiles = this.projectiles.filter((p) => p.owner !== 'enemy');
     this.groundZones = this.groundZones.filter((z) => z.owner === 'friendly');
     this.grappleState = null;
     this.phoebeGliding = false;
-    this.phoebe.x = WORLD_W / 2 - 58;
-    this.phoebe.y = WORLD_H / 2 + 52;
-    this.phrolova.x = WORLD_W / 2 + 58;
-    this.phrolova.y = WORLD_H / 2 + 52;
+    if (this.coopActive && this.coopP1 && this.coopP2) {
+      this.coopP1.entity.x = WORLD_W / 2 - 64;
+      this.coopP1.entity.y = WORLD_H / 2 + 52;
+      this.coopP2.entity.x = WORLD_W / 2 + 64;
+      this.coopP2.entity.y = WORLD_H / 2 + 52;
+      this.coopP1.downedTimer = 0;
+      this.coopP2.downedTimer = 0;
+      this.coopP1.hp = Math.max(this.coopP1.hp, Math.round(this.coopP1.maxHp * 0.5));
+      this.coopP2.hp = Math.max(this.coopP2.hp, Math.round(this.coopP2.maxHp * 0.5));
+    } else {
+      this.phoebe.x = WORLD_W / 2 - 58;
+      this.phoebe.y = WORLD_H / 2 + 52;
+      this.phrolova.x = WORLD_W / 2 + 58;
+      this.phrolova.y = WORLD_H / 2 + 52;
+    }
     this.banter.triggerPair(0, 0, {
-      phoebe: '烤串摊开张！快按 C 调谐赌双暴！',
-      phrolova: '休整 18 秒，按 Space 可直接拉开下一幕。',
+      phoebe: this.coopActive ? '2P 烤串休整站开张！快按 C 调谐，双方点「准备出发」提前开演！' : '烤串摊开张！快按 C 调谐赌双暴！',
+      phrolova: this.coopActive ? '30 秒安全幕间，倒计时归零自动开下一幕。' : '休整 18 秒，按 Space 可直接拉开下一幕。',
     }, 4.5, 1.0);
     this.emitHud();
+  }
+
+  public toggleCoopRestReady(): void {
+    if (!this.coopActive || !this.intermissionActive) return;
+    if (this.coopRole === 'host') {
+      this.coopIntermissionP1Ready = !this.coopIntermissionP1Ready;
+      if (this.coopIntermissionP1Ready && this.coopIntermissionP2Ready) {
+        this.skipIntermission();
+      } else {
+        this.emitHud();
+      }
+    } else {
+      const nextReady = !this.coopClientIntermissionReady.p2;
+      this.coopClientIntermissionReady = { ...this.coopClientIntermissionReady, p2: nextReady };
+      this.coopNet.send({ t: 'REST_READY', slot: 'p2', ready: nextReady });
+      this.emitHud();
+    }
+  }
+
+  public voteCoopTowerDoor(door: 'tune' | 'metamorph' | 'skewer'): void {
+    if (!this.coopActive || this.mode !== 'tower' || !this.modeCtrl.towerChoosingDoor) return;
+    if (this.coopRole === 'host') {
+      this.coopTowerVoteP1 = door;
+      if (this.coopTowerVoteP2 === door) {
+        this.resolveCoopTowerDoorVote();
+      } else {
+        this.emitHud();
+      }
+    } else {
+      this.coopClientTowerVote = {
+        p1: this.coopClientTowerVote?.p1 ?? null,
+        p2: door,
+        sec: this.coopClientTowerVote?.sec ?? 10,
+      };
+      this.coopNet.send({ t: 'TOWER_VOTE', slot: 'p2', door });
+      this.emitHud();
+    }
+  }
+
+  private resolveCoopTowerDoorVote(): void {
+    if (this.coopRole !== 'host' || !this.modeCtrl.towerChoosingDoor) return;
+    // Consensus wins; on tie or timeout, Host P1's choice wins!
+    const chosen: 'tune' | 'metamorph' | 'skewer' = this.coopTowerVoteP1 ?? this.coopTowerVoteP2 ?? 'tune';
+    this.modeCtrl.towerChoosingDoor = false;
+    this.coopTowerVoteP1 = null;
+    this.coopTowerVoteP2 = null;
+    this.coopTowerVoteSec = 0;
+
+    if (chosen === 'tune') {
+      this.tuners += 2;
+      this.echoInventory.unshift(rollEchoInstance('diurnus_knight', this.rng, { forceGold: true }));
+      this.pushJudgment('投票通过：🔧 调谐融合门 (+2调谐器 & 金声骸)!', '#fde047');
+    } else if (chosen === 'skewer') {
+      if (this.coopP1) this.coopP1.hp = Math.min(this.coopP1.maxHp, Math.round(this.coopP1.hp + this.coopP1.maxHp * 0.55));
+      if (this.coopP2) this.coopP2.hp = Math.min(this.coopP2.maxHp, Math.round(this.coopP2.hp + this.coopP2.maxHp * 0.55));
+      this.pushJudgment('投票通过：🍢 烤串补给门 (全队恢复 55% HP)!', '#4ade80');
+    } else {
+      this.forceGoldNextLevelUp = true;
+      this.pushJudgment('投票通过：★ 金色蜕变门 (开启双人心象三选一)!', '#fde047');
+      this.startCoopLevelUpSync();
+    }
+    this.startTowerFloor(this.modeCtrl.towerFloor + 1);
+    if (this.coopActive) {
+      for (const e of this.enemies) this.scaleCoopEnemyHp(e);
+      if (this.boss) this.scaleCoopEnemyHp(this.boss);
+    }
+    this.emitHud();
+  }
+
+  private scaleCoopEnemyHp(e: EchoEnemyEntity): void {
+    if (this.mode === 'training' && this.dummyId === e.id) return;
+    e.maxHp = Math.round(e.maxHp * 1.6);
+    e.hp = e.maxHp;
   }
 
   skipIntermission(): void {
     if (!this.intermissionActive) return;
     this.intermissionActive = false;
     this.intermissionSec = 0;
+    this.coopIntermissionP1Ready = false;
+    this.coopIntermissionP2Ready = false;
     this.biomeStage = this.intermissionNextStage;
     this.biomeBanner = { stage: this.biomeStage, ...BIOME_DEFS[this.biomeStage], ttl: 3.6, maxTtl: 3.6 };
     this.audio.playBiomeShift(this.biomeStage);
@@ -817,7 +1233,12 @@ export class GameEngine {
   buyRestSkewer(): void {
     if (!this.intermissionActive || this.runTickets < 25) return;
     this.runTickets -= 25;
-    this.hp = Math.min(this.maxHp, Math.round(this.hp + this.maxHp * 0.55));
+    if (this.coopActive && this.coopP1 && this.coopP2) {
+      const me = this.coopRole === 'client' ? this.coopP2 : this.coopP1;
+      me.hp = Math.min(me.maxHp, Math.round(me.hp + me.maxHp * 0.55));
+    } else {
+      this.hp = Math.min(this.maxHp, Math.round(this.hp + this.maxHp * 0.55));
+    }
     this.audio.playEchoAbsorb(false);
     this.pushJudgment('🍢 香喷喷！恢复 55% 生命!', '#4ade80');
     this.emitHud();
@@ -987,6 +1408,8 @@ export class GameEngine {
 
   public spawnTrainingEcho(id: EchoId): void {
     if (this.mode !== 'training') return;
+    const bossActId = mapBossEchoToActionId(id);
+    if (bossActId) void this.actionSprites.preloadBoss(bossActId);
     const active = this.getActiveLeader();
     const isBoss = id === 'sentry_construct' || id === 'dragon_of_dirge' || id === 'nightmare_hecate';
     const e = this.director.createEchoEnemy(id, active.x + 260, active.y - 20, 60, 'inferno', this.rng, { isBoss });
@@ -1012,6 +1435,7 @@ export class GameEngine {
     this.boss = b;
     this.modeCtrl.hecateDrillActive = true;
     this.modeCtrl.drillParryStreak = 0;
+    void this.actionSprites.preloadBoss('boss_hecate');
     this.pushJudgment('赫卡忒四连鞭弹反特训开始！按 Space！', '#ff2a55');
     this.emitHud();
   }
@@ -1033,6 +1457,7 @@ export class GameEngine {
   }
 
   returnToMenu(): void {
+    this.teardownCoopSession(true);
     this.phase = 'menu';
     this.audio.stop();
     this.modeCtrl.reset();
@@ -1042,6 +1467,15 @@ export class GameEngine {
     this.mirrorRings = [];
     this.hecatePhantom = null;
     this.grappleState = null;
+    this.phoebeShieldTimer = 0;
+    this.phoebeShieldCd = 0;
+    this.phoebeActionPose = 'idle';
+    this.phoebeActionTimer = 0;
+    this.phrolovaActionPose = 'idle';
+    this.phrolovaActionTimer = 0;
+    this.phrolovaWaltzCd = 0;
+    this.requiemUsedThisUlt = false;
+    this.dualUltCharge = 0;
     this.lilyNodes = [];
     this.projectiles = [];
     this.groundZones = [];
@@ -1191,6 +1625,15 @@ export class GameEngine {
     }
     if (this.phase !== 'playing') return;
 
+    if (this.coopActive) {
+      if (this.coopRole === 'client') {
+        this.stepCoopClient(dt, input);
+      } else {
+        this.stepCoopHost(dt, input);
+      }
+      return;
+    }
+
     // Safe 18s Intermission Skewer Rest Station (no spawning, no hazards, Space skips!)
     if (this.intermissionActive) {
       this.intermissionSec -= dt;
@@ -1258,6 +1701,22 @@ export class GameEngine {
     this.echoSkillCd = Math.max(0, this.echoSkillCd - dt);
     this.attackCd = Math.max(0, this.attackCd - dt);
     this.grappleCooldown = Math.max(0, this.grappleCooldown - dt);
+    this.phoebeShieldCd = Math.max(0, this.phoebeShieldCd - dt);
+    this.phrolovaWaltzCd = Math.max(0, this.phrolovaWaltzCd - dt);
+    if (this.phoebeShieldTimer > 0) {
+      this.phoebeShieldTimer -= dt;
+      if (this.phoebeShieldTimer <= 0) this.detonatePhoebeShield();
+    }
+    if (this.phoebeWeaponSwing > 0) this.phoebeWeaponSwing = Math.max(0, this.phoebeWeaponSwing - dt * 3.8);
+    if (this.phrolovaWeaponSwing > 0) this.phrolovaWeaponSwing = Math.max(0, this.phrolovaWeaponSwing - dt * 3.8);
+    if (this.phoebeActionTimer > 0) {
+      this.phoebeActionTimer -= dt;
+      if (this.phoebeActionTimer <= 0) this.phoebeActionPose = 'idle';
+    }
+    if (this.phrolovaActionTimer > 0) {
+      this.phrolovaActionTimer -= dt;
+      if (this.phrolovaActionTimer <= 0) this.phrolovaActionPose = 'idle';
+    }
     if (this.aegisCooldown > 0) this.aegisCooldown = Math.max(0, this.aegisCooldown - dt);
     this.style.update(dt);
 
@@ -1273,8 +1732,24 @@ export class GameEngine {
 
     const active = this.getActiveLeader();
     const partner = this.getPartner();
-    const mouseWorldX = input.mouseScreenX + this.camX;
-    const mouseWorldY = input.mouseScreenY + this.camY;
+    if (Math.hypot(input.moveX, input.moveY) > 0.15) {
+      const ml = Math.hypot(input.moveX, input.moveY);
+      this.lastMoveDirX = input.moveX / ml;
+      this.lastMoveDirY = input.moveY / ml;
+    }
+    this.lockedTarget = this.resolveSmartSoftLock(active);
+    let mouseWorldX = input.mouseScreenX + this.camX;
+    let mouseWorldY = input.mouseScreenY + this.camY;
+    if (this.touchMode) {
+      if (this.lockedTarget) {
+        mouseWorldX = this.lockedTarget.x;
+        mouseWorldY = this.lockedTarget.y;
+      } else {
+        mouseWorldX = active.x + this.lastMoveDirX * 260;
+        mouseWorldY = active.y + this.lastMoveDirY * 260;
+      }
+    }
+    this.input.setVirtualAimAngle(Math.atan2(mouseWorldY - active.y, mouseWorldX - active.x));
 
     // Grapple Anchor (`T` key) / Boss Top-Down Plunge Slam!
     if (input.grapplePressed && !this.grappleState && this.grappleCooldown <= 0) {
@@ -1295,6 +1770,7 @@ export class GameEngine {
       if (f.infiniteHp) this.hp = this.maxHp;
       if (f.infiniteEnergy) {
         this.phoebePrayer = 100; this.phoebeFervor = 120; this.phoebeLibCd = 0; this.phrolovaLibCd = 0; this.phrolovaTuned = true;
+        this.phoebeShieldCd = 0; this.phrolovaWaltzCd = 0; this.dualUltCharge = 100;
         while (this.phrolovaNotes.length < 6) this.phrolovaNotes.push(this.phrolovaNotes.length % 2 === 0 ? 'string' : 'vocal');
       }
       if (f.fullConcerto) this.concerto = 100;
@@ -1340,6 +1816,8 @@ export class GameEngine {
     // Combat Actions
     if (input.absorbPressed) this.tryAbsorbNearbyEcho();
     if (input.parryPressed) this.tryReverseCounter(active);
+    if (input.dualUltPressed) this.triggerDualUltimate(false);
+    if (input.tacticalPressed) this.handleTacticalSkill(active, mouseWorldX, mouseWorldY);
     if (input.echoPressed) this.castMainEchoSkill(active, mouseWorldX, mouseWorldY);
     if (input.liberationPressed) this.castLiberation(active, mouseWorldX, mouseWorldY);
     if (input.skillHoldTriggered) this.handleSkillHold(mouseWorldX, mouseWorldY);
@@ -1347,6 +1825,23 @@ export class GameEngine {
     if (input.leftReleasedHeavy) this.handleHeavyRelease(mouseWorldX, mouseWorldY);
     if ((input.leftClicked || (input.mouseDownLeft && input.leftHoldSec < 0.34)) && this.attackCd <= 0) {
       this.handleNormalAttack(active, mouseWorldX, mouseWorldY);
+    }
+
+    // Update horizontal facing & sustained poses (glide/dash/shield/ultimate)
+    if (Math.abs(this.phoebe.vx) > 20) this.phoebeFacingLeft = this.phoebe.vx < 0;
+    else this.phoebeFacingLeft = mouseWorldX < this.phoebe.x;
+    if (Math.abs(this.phrolova.vx) > 20) this.phrolovaFacingLeft = this.phrolova.vx < 0;
+    else this.phrolovaFacingLeft = mouseWorldX < this.phrolova.x;
+    if (this.phoebeActionTimer <= 0) {
+      if (this.phoebeShieldTimer > 0) this.phoebeActionPose = 'shield';
+      else if (this.phoebeGliding) this.phoebeActionPose = 'glide';
+      else if (this.grappleState && this.leader === 'phoebe') this.phoebeActionPose = 'dash';
+      else this.phoebeActionPose = 'idle';
+    }
+    if (this.phrolovaActionTimer <= 0) {
+      if (this.hecatePhantom !== null) this.phrolovaActionPose = 'ultimate';
+      else if (this.grappleState && this.leader === 'phrolova') this.phrolovaActionPose = 'dodge';
+      else this.phrolovaActionPose = 'idle';
     }
 
     // Partner gentle AI support fire
@@ -1437,6 +1932,8 @@ export class GameEngine {
       }
       if (ev.boss) {
         this.boss = ev.boss;
+        const bossActId = mapBossEchoToActionId(ev.boss.echoId);
+        if (bossActId) void this.actionSprites.preloadBoss(bossActId);
         const meta = BOSS_ECHO_META[ev.boss.echoId as 'sentry_construct' | 'dragon_of_dirge' | 'nightmare_hecate'];
         this.bossBanner = { bossId: ev.boss.echoId as 'sentry_construct' | 'dragon_of_dirge' | 'nightmare_hecate', name: meta.name, subtitle: meta.subtitle, ttl: 4.5, maxTtl: 4.5 };
         this.camera.addShake(9);
@@ -1498,9 +1995,235 @@ export class GameEngine {
   private addConcerto(amt: number): void {
     const mult = 1 + this.getMetaphorLv('concerto_rush') * 0.4;
     this.concerto = clamp(this.concerto + amt * mult, 0, 100);
+    this.dualUltCharge = clamp(this.dualUltCharge + amt * 0.42, 0, 100);
+  }
+
+  private setPhoebePose(pose: PhoebeActionPose, duration: number): void {
+    this.phoebeActionPose = pose;
+    this.phoebeActionTimer = Math.max(this.phoebeActionTimer, duration);
+  }
+
+  private setPhrolovaPose(pose: PhrolovaActionPose, duration: number): void {
+    this.phrolovaActionPose = pose;
+    this.phrolovaActionTimer = Math.max(this.phrolovaActionTimer, duration);
+  }
+
+  // === v3.2 Milestone 1: 5 Brand-New Combat Skills ===
+
+  private handleTacticalSkill(hero: CharacterEntity, mx: number, my: number): void {
+    if (hero.id === 'phoebe') {
+      // Skill 1: 【圣祷 · 穹顶棱镜壁垒】 (CD 10s, press again while active to detonate 6 homing feathers!)
+      if (this.phoebeShieldTimer > 0) {
+        this.detonatePhoebeShield();
+        return;
+      }
+      if (this.phoebeShieldCd > 0) return;
+      this.phoebeShieldTimer = 4.0;
+      this.phoebeShieldCd = 10.0;
+      this.setPhoebePose('shield', 0.65);
+      this.phoebeAnim.triggerSquash(1.12, 0.9, 0.22);
+      this.phoebeWeaponSwing = 1.0;
+      this.phoebeAimAngle = Math.atan2(my - hero.y, mx - hero.x);
+      this.audio.playMirrorRing();
+      this.shockwaves.push({ x: hero.x, y: hero.y - 24, radius: 18, maxRadius: 115, life: 0.35, maxLife: 0.35, color: '#fde047', lineWidth: 8 });
+      this.vfx.spawnFeathers(hero.x, hero.y - 20, '#fde047', 12);
+      this.pushJudgment('圣祷 · 穹顶棱镜壁垒! (再按右键引爆)', '#fde047');
+    } else {
+      // Skill 3: 【残响 · 绯红华尔兹】 (CD 7s, pierce dash + 3 delayed music buds + steal 1 note per foe!)
+      if (this.phrolovaWaltzCd > 0) return;
+      this.phrolovaWaltzCd = 7.0;
+      const ang = Math.atan2(my - hero.y, mx - hero.x);
+      this.phrolovaAimAngle = ang;
+      this.phrolovaWeaponSwing = 1.0;
+      this.phrolovaFacingLeft = Math.cos(ang) < 0;
+      this.setPhrolovaPose('pierce_dash', 0.5);
+      this.phrolovaAnim.triggerSquash(1.22, 0.84, 0.24);
+      hero.invulnTimer = Math.max(hero.invulnTimer, 0.42);
+      const sx = hero.x;
+      const sy = hero.y;
+      const dashDist = 310;
+      const tx = clamp(sx + Math.cos(ang) * dashDist, WORLD_W / 2 - this.arenaHalfW, WORLD_W / 2 + this.arenaHalfW);
+      const ty = clamp(sy + Math.sin(ang) * dashDist, WORLD_H / 2 - this.arenaHalfH, WORLD_H / 2 + this.arenaHalfH);
+      for (let step = 0; step < 3; step++) {
+        const f = (step + 1) / 3;
+        const bx = sx + (tx - sx) * f;
+        const by = sy + (ty - sy) * f;
+        hero.afterimages.push({ x: bx, y: by, life: 0.72, flipX: this.phrolovaFacingLeft, view: 'side' });
+        this.groundZones.push({ id: this.nextEntityId++, kind: 'music_bud', x: bx, y: by, radius: 108, life: 1.2, maxLife: 1.2, damage: 155, tickCd: 9, owner: 'friendly' });
+      }
+      this.vfx.addSlashRibbon(sx + (tx - sx) * 0.5, sy + (ty - sy) * 0.5 - 16, ang, 1.1, 145, '#19000d', '#ff2a55', 28, 0.36);
+      this.vfx.addGroundDecal('lily_petals', tx, ty, 78, '#ff2a55', 4.0);
+      let stolen = 0;
+      for (const e of this.allLivingTargets()) {
+        if (distToSegSq(e.x, e.y, sx, sy, tx, ty) <= (46 + e.radius) ** 2) {
+          this.dealDamage(e, 140 + this.phrolovaAftersound * 12, 'havoc', 'phrolova', 38);
+          this.particles.burstDirectional(e.x, e.y - 18, ang, 10, ['#ff2a55', '#fde047', '#ffffff']);
+          if (this.phrolovaNotes.length < 6) {
+            this.addPhrolovaNote(stolen % 2 === 0 ? 'string' : 'vocal');
+            stolen++;
+          }
+        }
+      }
+      hero.x = tx;
+      hero.y = ty;
+      this.audio.playHecateSlash();
+      this.camera.addShake(8, Math.cos(ang), Math.sin(ang));
+      this.style.addAction('heavy', 48);
+      this.addConcerto(16);
+      this.pushJudgment(stolen > 0 ? `绯红华尔兹! 窃取 +${stolen} 乐声!` : '残响 · 绯红华尔兹!', '#ff2a55');
+    }
+  }
+
+  private detonatePhoebeShield(): void {
+    this.phoebeShieldTimer = 0;
+    this.setPhoebePose('heavy_cast', 0.4);
+    this.audio.playMirrorRing();
+    this.vfx.addGroundDecal('glass_crack', this.phoebe.x, this.phoebe.y, 92, '#fde047', 3.6);
+    this.shockwaves.push({ x: this.phoebe.x, y: this.phoebe.y - 20, radius: 18, maxRadius: 185, life: 0.36, maxLife: 0.36, color: '#fde047', lineWidth: 9 });
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2;
+      this.projectiles.push({
+        id: this.nextEntityId++,
+        owner: 'phoebe',
+        kind: 'starflare_heavy',
+        element: 'spectro',
+        x: this.phoebe.x,
+        y: this.phoebe.y - 20,
+        vx: Math.cos(a) * 460,
+        vy: Math.sin(a) * 460,
+        radius: 14,
+        damage: 130,
+        vibDamage: 32,
+        critChance: this.getEchoStats().critRate,
+        pierce: 1,
+        bouncesLeft: 0,
+        life: 1.8,
+        maxLife: 1.8,
+        rot: a,
+        rotSpeed: 6,
+        color: '#fde047',
+        hitIds: new Set(),
+        homing: true,
+        frazzleAdd: 2,
+      });
+    }
+    this.pushJudgment('棱镜壁垒引爆! 6道追踪光羽!', '#fde047');
+  }
+
+  private triggerStarlightSwordRain(cx: number, cy: number): void {
+    // Skill 2: 【星辉审判 · 哥特圣剑雨】
+    this.setPhoebePose('heavy_cast', 0.62);
+    this.phoebeWeaponSwing = 1.0;
+    this.phoebeAnim.triggerSquash(0.92, 1.16, 0.25);
+    this.vfx.spawnSwordRain(cx, cy);
+    this.camera.addShake(14);
+    this.camera.triggerChromatic(9, 0.26);
+    this.camera.punchZoom(0.06, 0.32);
+    this.audio.playStaggerBreak();
+    this.shockwaves.push({ x: cx, y: cy, radius: 22, maxRadius: 245, life: 0.45, maxLife: 0.45, color: '#fde047', lineWidth: 11 });
+    let detTotal = 0;
+    for (const e of this.enemyHash.queryCircle(cx, cy, 245, this.queryBuf)) {
+      e.x += (cx - e.x) * 0.48;
+      e.y += (cy - e.y) * 0.48;
+      const bonus = e.frazzleStacks > 0 ? e.frazzleStacks * 65 : 0;
+      if (e.frazzleStacks > 0) { detTotal += e.frazzleStacks; e.frazzleStacks = 0; }
+      this.dealDamage(e, 245 + bonus, 'spectro', 'phoebe', 82);
+      this.particles.burstDirectional(e.x, e.y - 20, Math.PI * 0.5, 10, ['#fde047', '#ffffff', '#7dd3fc']);
+    }
+    this.style.addAction('heavy', 64);
+    this.addConcerto(18);
+    this.pushJudgment(detTotal > 0 ? `星辉圣剑雨! 引爆×${detTotal}光噪!` : '星辉审判 · 哥特圣剑雨!', '#fde047');
+  }
+
+  private triggerRequiemCrossSlash(): void {
+    // Skill 4: 【终章 · 安魂交叉斩】 (E during R Maestro, 1 per ult!)
+    if (!this.hecatePhantom || this.requiemUsedThisUlt) return;
+    this.requiemUsedThisUlt = true;
+    const h = this.hecatePhantom;
+    const cx = h.x;
+    const cy = h.y;
+    this.setPhrolovaPose('music_slash', 0.65);
+    this.phrolovaWeaponSwing = 1.0;
+    this.vfx.spawnRequiemCross(cx, cy);
+    this.vfx.spawnSpiderLily(cx, cy, 340, 1.15, '#19000d', '#ff2a55');
+    this.camera.freeze(0.055);
+    this.camera.triggerImpactFrame('gold_crimson', 2);
+    this.camera.triggerChromatic(13, 0.38);
+    this.camera.triggerSpeedLines(0.95, '#ff2a55');
+    this.camera.punchZoom(0.1, 0.44);
+    this.camera.addShake(18);
+    this.audio.playLiberation();
+    // Collapse all lily nodes & nearby foes to center!
+    for (const ln of this.lilyNodes) {
+      ln.x = cx + (Math.random() - 0.5) * 40;
+      ln.y = cy + (Math.random() - 0.5) * 40;
+    }
+    for (const e of this.allLivingTargets()) {
+      const dist = Math.hypot(e.x - cx, e.y - cy);
+      if (dist <= 620) {
+        e.x += (cx - e.x) * 0.52;
+        e.y += (cy - e.y) * 0.52;
+        this.dealDamage(e, 480 + this.phrolovaAftersound * 26, 'havoc', 'hecate', 260);
+      }
+    }
+    this.style.addAction('hecate', 88);
+    this.pushJudgment('终章 · 安魂交叉斩!!', '#ff2a55');
+  }
+
+  /**
+   * Skill 5: Dual Shared `G` 【圣光与终末 · 交响核爆】
+   * Pre-wired with `isCoopOverload` for Milestone 3/4 2P co-op (2x overload if both press G within 2s!).
+   */
+  public triggerDualUltimate(isCoopOverload = false): void {
+    if (this.coopActive) {
+      this.input.triggerDualUlt();
+      return;
+    }
+    if (this.dualUltCharge < 100 && !isCoopOverload) {
+      this.pushJudgment(`合体槽 ${Math.round(this.dualUltCharge)}% (变奏/弹反/解放充能)`, '#fda4af');
+      return;
+    }
+    this.dualUltCharge = 0;
+    const mult = isCoopOverload ? 2.0 : 1.0;
+    const active = this.getActiveLeader();
+    this.setPhoebePose('ultimate', 1.45);
+    this.setPhrolovaPose('ultimate', 1.45);
+    this.phoebeAnim.triggerSquash(1.16, 0.88, 0.3);
+    this.phrolovaAnim.triggerSquash(1.16, 0.88, 0.3);
+    this.vfx.triggerDualCutIn(this.metaSave.equippedSkins.phoebe, this.metaSave.equippedSkins.phrolova, isCoopOverload, 0.82);
+    this.vfx.spawnStainedGlassBarrage(active.x, active.y, 16);
+    this.vfx.spawnSpiderLily(active.x, active.y, 440, 1.4, '#1a000d', '#ff2a55');
+    this.vfx.addGroundDecal('glass_crack', active.x, active.y, 210, '#fde047', 5.0);
+    this.vfx.addGroundDecal('lily_petals', active.x, active.y, 230, '#ff2a55', 5.0);
+    this.vfx.curtainOpen = 1;
+    this.camera.triggerImpactFrame('gold_crimson', 2);
+    this.camera.triggerChromatic(15, 0.48);
+    this.camera.triggerSpeedLines(1.0, '#fde047');
+    this.camera.punchZoom(0.12, 0.52);
+    this.camera.addShake(20);
+    this.liberationSlowTimer = 0.35;
+    this.audio.playLiberation();
+    this.pendingDpsMarker = 'lib';
+    this.shockwaves.push({ x: active.x, y: active.y, radius: 28, maxRadius: 760 * mult, life: 0.72, maxLife: 0.72, color: '#fde047', lineWidth: 16 });
+    this.shockwaves.push({ x: active.x, y: active.y, radius: 28, maxRadius: 640 * mult, life: 0.62, maxLife: 0.62, color: '#ff2a55', lineWidth: 14 });
+    for (const e of this.allLivingTargets()) {
+      this.applyFrazzle(e, 6);
+      this.dealDamage(e, 680 * mult, 'spectro', 'phoebe', 140 * mult);
+      this.dealDamage(e, 680 * mult, 'havoc', 'phrolova', 140 * mult);
+    }
+    this.style.addAction('liberation', 100);
+    this.pushJudgment(isCoopOverload ? '超载!! 圣光与终末双倍核爆!!' : '圣光与终末 · 交响核爆!!', '#fde047');
   }
 
   public triggerEmoteHotkey(idx: EmoteIndex): void {
+    if (this.coopActive) {
+      const mySlot: 'p1' | 'p2' = this.coopRole === 'client' ? 'p2' : 'p1';
+      const me = mySlot === 'p1' ? this.coopP1 : this.coopP2;
+      const myChar = me?.char ?? this.leader;
+      this.coopNet.send({ t: 'EMOTE_EVENT', slot: mySlot, char: myChar, emote: idx });
+      this.displayCoopEmote(mySlot, myChar, idx);
+      return;
+    }
     this.overheadBubbles = [
       { character: 'phoebe', emote: idx, life: 2.2, maxLife: 2.2 },
       { character: 'phrolova', emote: idx, life: 2.2, maxLife: 2.2 },
@@ -1621,6 +2344,8 @@ export class GameEngine {
 
       if (threatNear) {
         this.perfectDodges++;
+        this.dualUltCharge = clamp(this.dualUltCharge + 12, 0, 100);
+        if (hero.id === 'phrolova') this.setPhrolovaPose('dodge', 0.42);
         const freezeDur = this.getMetaphorLv('long_witchtime') > 0 ? 1.2 : 0.6;
         this.timeFreezeTimer = freezeDur;
         this.dodgeCounterTimer = 1.5;
@@ -1730,18 +2455,23 @@ export class GameEngine {
       hero.y = gs.targetY;
       this.grappleState = null;
       if (gs.isBossPlunge) {
-        this.camera.triggerImpactFrame('bw', 2);
-        this.camera.triggerChromatic(11, 0.34);
-        this.camera.addShake(18);
-        this.camera.punchZoom(0.1, 0.45);
-        this.shockwaves.push({ x: hero.x, y: hero.y, radius: 22, maxRadius: 280, life: 0.45, maxLife: 0.45, color: '#fde047', lineWidth: 12 });
-        this.particles.burst(hero.x, hero.y, 20, { colors: ['#fde047', '#38bdf8', '#ffffff'], shape: 'star', speedMax: 320 });
-        for (const e of this.enemyHash.queryCircle(hero.x, hero.y, 280, this.queryBuf)) {
-          this.dealDamage(e, 520, this.leader === 'phoebe' ? 'spectro' : 'havoc', this.leader, 140);
+        if (this.leader === 'phoebe') {
+          this.triggerStarlightSwordRain(hero.x, hero.y);
+        } else {
+          this.camera.triggerImpactFrame('bw', 2);
+          this.camera.triggerChromatic(11, 0.34);
+          this.camera.addShake(18);
+          this.camera.punchZoom(0.1, 0.45);
+          this.vfx.addGroundDecal('boss_crater', hero.x, hero.y, 120, '#ff2a55', 4.5);
+          this.shockwaves.push({ x: hero.x, y: hero.y, radius: 22, maxRadius: 280, life: 0.45, maxLife: 0.45, color: '#fde047', lineWidth: 12 });
+          this.particles.burst(hero.x, hero.y, 20, { colors: ['#fde047', '#38bdf8', '#ffffff'], shape: 'star', speedMax: 320 });
+          for (const e of this.enemyHash.queryCircle(hero.x, hero.y, 280, this.queryBuf)) {
+            this.dealDamage(e, 520, 'havoc', 'phrolova', 140);
+          }
+          this.audio.playStaggerBreak();
+          this.style.addAction('heavy', 78);
+          this.pushJudgment('钩锁下落猛击!!', '#fde047');
         }
-        this.audio.playStaggerBreak();
-        this.style.addAction('heavy', 78);
-        this.pushJudgment('钩锁下落猛击!!', '#fde047');
       }
     } else {
       hero.x += (dx / dist) * step;
@@ -1792,9 +2522,16 @@ export class GameEngine {
         this.addConcerto(12);
       }
     } else {
+      // Skill 4: During Maestro R, pressing E triggers 【终章 · 安魂交叉斩】 (once per ult)!
+      if (this.hecatePhantom && !this.requiemUsedThisUlt) {
+        this.triggerRequiemCrossSlash();
+        return;
+      }
       // Phrolova E: Never-Fading Murmur (grants vocal note + Aftersound!) or Reincarnation!
       if (this.phrolovaSkillCd > 0) return;
       this.phrolovaSkillCd = 3.2;
+      this.setPhrolovaPose('music_slash', 0.42);
+      this.phrolovaWeaponSwing = 1.0;
       this.addConcerto(14);
       if (this.phrolovaReincarnation) {
         this.phrolovaReincarnation = false;
@@ -1843,8 +2580,19 @@ export class GameEngine {
     if (hero.id === 'phoebe') {
       const inMirror = this.mirrorRings.some((mr) => Math.hypot(hero.x - mr.x, hero.y - mr.y) <= mr.radius);
       this.attackCd = inMirror ? 0.16 : 0.24;
+      this.phoebeAimAngle = ang;
+      this.phoebeWeaponSwing = 0.85;
       this.phoebeCombo = (this.phoebeCombo + 1) % 3;
       if (this.phoebeCombo === 2) this.phoebeHeavyReady = true;
+      if (inMirror) {
+        this.phoebeMirrorCombo++;
+        if (this.phoebeMirrorCombo >= 4) {
+          this.phoebeMirrorCombo = 0;
+          this.triggerStarlightSwordRain(mx, my);
+        }
+      } else {
+        this.phoebeMirrorCombo = 0;
+      }
       this.addConcerto(6);
 
       // 【烤串圣餐】28% chance giant flaming holy kebab meteor!
@@ -1905,6 +2653,9 @@ export class GameEngine {
       }
     } else {
       this.attackCd = 0.22;
+      this.phrolovaAimAngle = ang;
+      this.phrolovaWeaponSwing = 0.9;
+      this.setPhrolovaPose('music_slash', 0.34);
       this.phrolovaCombo = (this.phrolovaCombo + 1) % 3;
       this.addConcerto(6);
       if (this.phrolovaReincarnation) {
@@ -2112,6 +2863,9 @@ export class GameEngine {
   private castLiberation(hero: CharacterEntity, _mx: number, _my: number): void {
     if (hero.id === 'phoebe') {
       if (this.phoebeLibCd > 0) return;
+      this.dualUltCharge = clamp(this.dualUltCharge + 25, 0, 100);
+      this.setPhoebePose('ultimate', 1.15);
+      this.vfx.addGroundDecal('glass_crack', hero.x, hero.y, 175, '#fde047', 4.6);
       this.phoebeLibCd = this.phoebeLibMaxCd;
       this.pendingDpsMarker = 'lib';
       this.audio.playLiberation();
@@ -2162,6 +2916,10 @@ export class GameEngine {
       this.pendingDpsMarker = 'lib';
       this.audio.playLiberation();
       this.style.addAction('liberation', 80);
+      this.dualUltCharge = clamp(this.dualUltCharge + 25, 0, 100);
+      this.requiemUsedThisUlt = false;
+      this.setPhrolovaPose('ultimate', 1.2);
+      this.vfx.addGroundDecal('burnt_staff', hero.x, hero.y, 170, '#ff2a55', 4.8);
       this.vfx.triggerCutIn('phrolova', '指挥状态 · 赫卡忒降临', 'MAESTRO · SCARLET OVERTURE', 2, 0.48, this.metaSave.equippedSkins.phrolova);
       this.vfx.spawnSpiderLily(hero.x, hero.y, 320, 1.25, '#1a000d', '#ff2a55');
       this.particles.burst(hero.x, hero.y, 18, { colors: ['#ff2a55', '#fde047', '#fda4af'], shape: 'petal', speedMax: 300 });
@@ -2380,6 +3138,8 @@ export class GameEngine {
       this.parryCount += countered;
       this.combo += countered;
       if (this.mode === 'tutorial' && this.tutorialPhrolovaSwitched) this.completeTutorialStep(2);
+      if (this.leader === 'phrolova') this.setPhrolovaPose('parry', 0.48);
+      this.dualUltCharge = clamp(this.dualUltCharge + 14, 0, 100);
       if (this.modeCtrl.hecateDrillActive) this.modeCtrl.drillParryStreak += countered;
       if (this.modeCtrl.drillParryStreak >= 4 && this.metaSave.cumulativeStats.fourParryStreak < 4) {
         this.metaSave = {
@@ -2426,6 +3186,7 @@ export class GameEngine {
     if (e.vibration <= 0) {
       e.staggerTimer = 5.0; // 5s paralyzed kneeling state (+50% dmg!)
       this.staggerCount++;
+      this.dualUltCharge = clamp(this.dualUltCharge + 18, 0, 100);
       this.audio.playStaggerBreak();
       this.camera.freeze(0.06);
       this.camera.triggerImpactFrame('gold_crimson', 3);
@@ -2436,6 +3197,9 @@ export class GameEngine {
       this.style.addAction('stagger', 72);
       this.banter.triggerPair(1, 2, BANTER_LINES.stagger[0], 3.0, 0.8);
       this.pushJudgment('破韧瘫痪! 5秒爆发窗口!', '#fde047');
+      if (this.coopActive && this.coopRole === 'host') {
+        this.coopNet.send({ t: 'VFX', data: { actor: 'sys', kind: 'stagger_break', x: e.x, y: e.y } });
+      }
     }
   }
 
@@ -2482,6 +3246,20 @@ export class GameEngine {
       this.particles.spawnDamage(e.x + this.rng.range(-12, 12), e.y - 34, dmg, {
         crit,
         color: el === 'spectro' ? '#fde047' : el === 'havoc' ? '#ff6b81' : '#7dd3fc',
+      });
+    }
+    if (this.coopActive && this.coopRole === 'host' && (crit || dmg >= 85)) {
+      this.coopNet.send({
+        t: 'VFX',
+        data: {
+          actor: 'sys',
+          kind: 'dmg_num',
+          x: Math.round(e.x + this.rng.range(-12, 12)),
+          y: Math.round(e.y - 34),
+          text: String(Math.round(dmg)),
+          crit,
+          color: el === 'spectro' ? '#fde047' : el === 'havoc' ? '#ff6b81' : '#7dd3fc',
+        },
       });
     }
     this.audio.playHit(crit);
@@ -2647,7 +3425,15 @@ export class GameEngine {
                 this.dealDamage(e, 60, 'none', 'echo', 18);
               }
             }
-            if (!this.phoebeGliding && Math.abs(active.x - f.x) < f.w * 0.5 && Math.abs(active.y - f.y) < f.h * 0.5) this.damagePlayer(14);
+            if (this.coopActive) {
+              for (const actor of this.getLivingCoopActors()) {
+                if (!actor.gliding && Math.abs(actor.entity.x - f.x) < f.w * 0.5 && Math.abs(actor.entity.y - f.y) < f.h * 0.5) {
+                  this.damageCoopActor(actor, 14);
+                }
+              }
+            } else if (!this.phoebeGliding && Math.abs(active.x - f.x) < f.w * 0.5 && Math.abs(active.y - f.y) < f.h * 0.5) {
+              this.damagePlayer(14);
+            }
           }
         }
       }
@@ -2662,7 +3448,17 @@ export class GameEngine {
     }
     if (this.arenaRingActive) {
       this.arenaRingRadius = Math.max(460, this.arenaRingRadius - 12 * dt);
-      if (Math.hypot(active.x - WORLD_W / 2, active.y - WORLD_H / 2) > this.arenaRingRadius) {
+      if (this.coopActive) {
+        this.arenaRingTickCd -= dt;
+        if (this.arenaRingTickCd <= 0) {
+          this.arenaRingTickCd = 0.5;
+          for (const actor of this.getLivingCoopActors()) {
+            if (Math.hypot(actor.entity.x - WORLD_W / 2, actor.entity.y - WORLD_H / 2) > this.arenaRingRadius) {
+              this.damageCoopActor(actor, 18);
+            }
+          }
+        }
+      } else if (Math.hypot(active.x - WORLD_W / 2, active.y - WORLD_H / 2) > this.arenaRingRadius) {
         this.arenaRingTickCd -= dt;
         if (this.arenaRingTickCd <= 0) { this.arenaRingTickCd = 0.5; this.damagePlayer(18); }
       }
@@ -2691,13 +3487,38 @@ export class GameEngine {
         z.tickCd -= dt;
         if (z.tickCd <= 0) {
           z.tickCd = 0.45;
-          if (!this.phoebeGliding && Math.hypot(active.x - z.x, active.y - z.y) < z.radius) this.damagePlayer(z.damage);
+          if (this.coopActive) {
+            for (const actor of this.getLivingCoopActors()) {
+              if (!actor.gliding && Math.hypot(actor.entity.x - z.x, actor.entity.y - z.y) < z.radius) {
+                this.damageCoopActor(actor, z.damage);
+              }
+            }
+          } else if (!this.phoebeGliding && Math.hypot(active.x - z.x, active.y - z.y) < z.radius) {
+            this.damagePlayer(z.damage);
+          }
         }
       }
       if (z.life <= 0) {
         if (z.kind === 'hecate_petal_bomb' || z.kind === 'boss_red_circle') {
           this.shockwaves.push({ x: z.x, y: z.y, radius: 14, maxRadius: z.radius, life: 0.3, maxLife: 0.3, color: '#ff2a55', lineWidth: 8 });
-          if (Math.hypot(active.x - z.x, active.y - z.y) <= z.radius) this.damagePlayer(z.damage);
+          this.vfx.addGroundDecal('boss_crater', z.x, z.y, z.radius * 0.72, '#ff2a55', 3.6);
+          if (this.coopActive) {
+            for (const actor of this.getLivingCoopActors()) {
+              if (Math.hypot(actor.entity.x - z.x, actor.entity.y - z.y) <= z.radius) this.damageCoopActor(actor, z.damage);
+            }
+          } else if (Math.hypot(active.x - z.x, active.y - z.y) <= z.radius) {
+            this.damagePlayer(z.damage);
+          }
+        } else if (z.kind === 'music_bud') {
+          this.shockwaves.push({ x: z.x, y: z.y, radius: 16, maxRadius: z.radius, life: 0.34, maxLife: 0.34, color: '#ff2a55', lineWidth: 9 });
+          this.vfx.spawnSpiderLily(z.x, z.y, z.radius, 0.7, '#2d0013', '#ff2a55');
+          this.vfx.addGroundDecal('lily_petals', z.x, z.y, z.radius * 0.72, '#ff2a55', 4.0);
+          if (this.coopActive && this.coopRole === 'host') {
+            this.coopNet.send({ t: 'VFX', data: { actor: 'sys', kind: 'spider_lily', x: z.x, y: z.y, radius: z.radius, color: '#ff2a55' } });
+          }
+          for (const e of this.enemyHash.queryCircle(z.x, z.y, z.radius, this.queryBuf)) {
+            this.dealDamage(e, z.damage, 'havoc', 'phrolova', 34);
+          }
         }
         this.groundZones.splice(i, 1);
       }
@@ -2731,8 +3552,8 @@ export class GameEngine {
       p.y += p.vy * step;
       p.rot += p.rotSpeed * step;
 
-      // Phoebe Mirror Ring Refraction Pull + Triple Prism laser web + 【和光回唱】 2x rainbow beam!
-      if (p.owner === 'phoebe' && !p.ringRefracted && this.mirrorRings.length > 0) {
+      // Phoebe Mirror Ring Refraction Pull + Triple Prism laser web + 【和光回唱】 2x rainbow beam (works for BOTH players in 2P co-op!)
+      if ((p.owner === 'phoebe' || (this.coopActive && p.owner !== 'enemy')) && !p.ringRefracted && this.mirrorRings.length > 0) {
         const hitRing = this.mirrorRings.find((mr) => Math.hypot(p.x - mr.x, p.y - mr.y) < mr.radius);
         if (hitRing) {
           p.ringRefracted = true;
@@ -2780,6 +3601,44 @@ export class GameEngine {
       if (blocked) { this.projectiles.splice(i, 1); continue; }
 
       if (p.owner === 'enemy') {
+        if (this.coopActive) {
+          let reflected = false;
+          for (const actor of this.getLivingCoopActors()) {
+            if (actor.char === 'phoebe' && actor.shieldTimer > 0 && Math.hypot(p.x - actor.entity.x, p.y - actor.entity.y) < 76) {
+              p.owner = 'phoebe';
+              p.coopActor = actor.slot;
+              p.parryable = false;
+              p.homing = true;
+              p.vx *= -1.8;
+              p.vy *= -1.8;
+              p.color = '#fde047';
+              p.damage *= 2.4;
+              actor.prayer = Math.min(100, actor.prayer + 18);
+              this.particles.burstDirectional(p.x, p.y, Math.atan2(p.vy, p.vx), 8, ['#fde047', '#ffffff']);
+              reflected = true;
+              break;
+            }
+          }
+          if (reflected) continue;
+          let hitHero = false;
+          for (const actor of this.getLivingCoopActors()) {
+            if (Math.hypot(p.x - actor.entity.x, p.y - actor.entity.y) < actor.entity.radius + p.radius - 4) {
+              this.damageCoopActor(actor, p.damage);
+              hitHero = true;
+              break;
+            }
+          }
+          if (hitHero) this.projectiles.splice(i, 1);
+          continue;
+        }
+        // Phoebe Golden Hexagonal Dome Shield reflects projectiles & grants +18 Prayer!
+        if (this.phoebeShieldTimer > 0 && Math.hypot(p.x - this.phoebe.x, p.y - this.phoebe.y) < 76) {
+          p.owner = 'phoebe'; p.parryable = false; p.homing = true; p.vx *= -1.8; p.vy *= -1.8; p.color = '#fde047'; p.damage *= 2.4;
+          this.phoebePrayer = Math.min(100, this.phoebePrayer + 18);
+          this.particles.burstDirectional(p.x, p.y, Math.atan2(p.vy, p.vx), 8, ['#fde047', '#ffffff']);
+          this.pushJudgment('棱镜折射! +18祈愿!', '#fde047');
+          continue;
+        }
         // Prism Shield reflects enemy projectiles!
         if (this.prismShieldTimer > 0 && Math.hypot(p.x - active.x, p.y - active.y) < 76) {
           p.owner = 'echo'; p.vx *= -1.6; p.vy *= -1.6; p.color = '#c084fc'; p.damage *= 2; continue;
@@ -2801,7 +3660,13 @@ export class GameEngine {
           e.freezeTimer = Math.max(e.freezeTimer, 1.25);
           this.particles.burst(e.x, e.y, 10, { colors: ['#fb923c', '#fde047', '#ef4444'], shape: 'flame', speedMax: 180 });
         }
-        this.dealDamage(e, p.damage, p.element, p.owner, p.vibDamage);
+        if (this.coopActive && p.coopActor && p.coopActor !== 'enemy') {
+          const shooter = p.coopActor === 'p2' ? this.coopP2 : this.coopP1;
+          if (shooter) this.dealCoopDamage(shooter, e, p.damage, p.element, p.vibDamage);
+          else this.dealDamage(e, p.damage, p.element, p.owner, p.vibDamage);
+        } else {
+          this.dealDamage(e, p.damage, p.element, p.owner, p.vibDamage);
+        }
         if (p.pierce > 0) p.pierce--;
         else { hit = true; break; }
       }
@@ -2854,8 +3719,15 @@ export class GameEngine {
 
       if (e.freezeTimer > 0) continue;
 
-      const dx = active.x - e.x;
-      const dy = active.y - e.y;
+      const coopTarget = this.coopActive ? this.getNearestCoopTarget(e.x, e.y, e.isElite || e.isRed120) : null;
+      const targetEnt = coopTarget ? coopTarget.entity : active;
+      const hurtTarget = (amt: number) => {
+        if (coopTarget) this.damageCoopActor(coopTarget, amt);
+        else this.damagePlayer(amt);
+      };
+
+      const dx = targetEnt.x - e.x;
+      const dy = targetEnt.y - e.y;
       const dist = Math.hypot(dx, dy) || 1;
       const dreadMult = this.hecatePhantom && !e.isBoss && this.getMetaphorLv('deadpan_dread') > 0 ? 0.5 : 1;
       const spd = e.speed * (e.slowTimer > 0 ? 0.5 : 1) * dreadMult;
@@ -2866,7 +3738,7 @@ export class GameEngine {
           e.mimicDisguised = false;
           e.aiState = 'chase';
           this.banter.triggerPair(2, 0, BANTER_LINES.mimic[0], 2.5, 0.5);
-          this.damagePlayer(e.damage * (1 + this.getMetaphorLv('mimic_fortune') * 0.35));
+          hurtTarget(e.damage * (1 + this.getMetaphorLv('mimic_fortune') * 0.35));
         }
         continue;
       }
@@ -2888,7 +3760,7 @@ export class GameEngine {
           e.attackCd = 3.1;
           for (let k = -2; k <= 2; k++) {
             const a = Math.atan2(dy, dx) + k * 0.2;
-            this.projectiles.push({ id: this.nextEntityId++, owner: 'enemy', kind: 'enemy_bubble', element: 'none', x: e.x, y: e.y - 10, vx: Math.cos(a) * 190, vy: Math.sin(a) * 190, radius: 9, damage: e.damage, vibDamage: 0, critChance: 0, pierce: 0, bouncesLeft: 0, life: 3.2, maxLife: 3.2, rot: 0, rotSpeed: 0, color: '#7dd3fc', hitIds: new Set(), parryable: true });
+            this.projectiles.push({ id: this.nextEntityId++, owner: 'enemy', coopActor: 'enemy', kind: 'enemy_bubble', element: 'none', x: e.x, y: e.y - 10, vx: Math.cos(a) * 190, vy: Math.sin(a) * 190, radius: 9, damage: e.damage, vibDamage: 0, critChance: 0, pierce: 0, bouncesLeft: 0, life: 3.2, maxLife: 3.2, rot: 0, rotSpeed: 0, color: '#7dd3fc', hitIds: new Set(), parryable: true });
           }
         }
       } else if (e.echoId === 'prism') {
@@ -2898,7 +3770,7 @@ export class GameEngine {
           const lx = e.x + Math.cos(a) * 420;
           const ly = e.y + Math.sin(a) * 420;
           this.lasers.push({ x1: e.x, y1: e.y - 12, x2: lx, y2: ly, color: e.prismElement === 'spectro' ? '#facc15' : '#a855f7', width: 8, life: 0.28, maxLife: 0.28, owner: 'enemy' });
-          if (distToSegSq(active.x, active.y, e.x, e.y - 12, lx, ly) <= 22 ** 2) this.damagePlayer(e.damage);
+          if (distToSegSq(targetEnt.x, targetEnt.y, e.x, e.y - 12, lx, ly) <= 22 ** 2) hurtTarget(e.damage);
         }
       } else if (e.echoId === 'hoartoise') {
         if (!e.tortoiseFlipped && e.aiState === 'attack' && e.aiTimer > 0) {
@@ -2933,7 +3805,7 @@ export class GameEngine {
           e.parryWindowMax = win;
           e.attackCd = isTutDummy ? 2.5 : e.isRed120 ? 2.1 : 3.2;
           if (!isTutDummy) {
-            this.groundZones.push({ id: this.nextEntityId++, kind: 'boss_red_circle', x: active.x, y: active.y, radius: e.echoId === 'cuddle_wuddle' ? 92 : 76, life: 0.62, maxLife: 0.62, damage: e.damage, tickCd: 0, owner: 'enemy' });
+            this.groundZones.push({ id: this.nextEntityId++, kind: 'boss_red_circle', x: targetEnt.x, y: targetEnt.y, radius: e.echoId === 'cuddle_wuddle' ? 92 : 76, life: 0.62, maxLife: 0.62, damage: e.damage, tickCd: 0, owner: 'enemy' });
           }
         }
       } else if (e.isBoss) {
@@ -2946,7 +3818,7 @@ export class GameEngine {
           const lx = e.x + Math.cos(e.laserAngle) * 460;
           const ly = e.y + Math.sin(e.laserAngle) * 460;
           this.lasers.push({ x1: e.x, y1: e.y - 18, x2: lx, y2: ly, color: '#60a5fa', width: 12, life: 0.08, maxLife: 0.08, owner: 'enemy' });
-          if (distToSegSq(active.x, active.y, e.x, e.y - 18, lx, ly) <= 26 ** 2) this.damagePlayer(e.damage * 0.75);
+          if (distToSegSq(targetEnt.x, targetEnt.y, e.x, e.y - 18, lx, ly) <= 26 ** 2) hurtTarget(e.damage * 0.75);
           if (e.aiTimer <= 0) e.laserActive = false;
         }
         if (e.echoId === 'nightmare_hecate' && e.phase === 1 && e.hp <= e.maxHp * 0.5) {
@@ -2955,6 +3827,13 @@ export class GameEngine {
           e.comboStep = 4;
           e.attackCd = 0.65;
           this.pushJudgment('梦魇·赫卡忒 二阶段四连甩鞭!', '#ff2a55');
+        }
+        if ((e.echoId === 'sentry_construct' || e.echoId === 'dragon_of_dirge') && e.phase === 1 && e.hp <= e.maxHp * 0.3) {
+          e.phase = 2;
+          e.vibration = Math.max(e.vibration, e.maxVibration * 0.65);
+          this.camera.addShake(14);
+          this.vfx.addGroundDecal('boss_crater', e.x, e.y, 160, e.echoId === 'sentry_construct' ? '#60a5fa' : '#fb923c', 4.6);
+          this.pushJudgment(`${BOSS_ECHO_META[e.echoId].name} · 狂暴二阶段!`, '#fb923c');
         }
         if (e.attackCd <= 0) {
           if (e.echoId === 'sentry_construct') {
@@ -2967,11 +3846,11 @@ export class GameEngine {
               e.laserActive = true;
               e.aiTimer = 2.6;
               e.laserAngle = Math.atan2(dy, dx) - 0.9;
-              this.groundZones.push({ id: this.nextEntityId++, kind: 'frost_sweep', x: active.x, y: active.y, radius: 115, life: 2.8, maxLife: 2.8, damage: e.damage * 0.6, tickCd: 0.25, owner: 'enemy' });
+              this.groundZones.push({ id: this.nextEntityId++, kind: 'frost_sweep', x: targetEnt.x, y: targetEnt.y, radius: 115, life: 2.8, maxLife: 2.8, damage: e.damage * 0.6, tickCd: 0.25, owner: 'enemy' });
             } else {
               for (let k = 0; k < 10; k++) {
                 const a = (k * Math.PI * 2) / 10 + this.timeSec;
-                this.projectiles.push({ id: this.nextEntityId++, owner: 'enemy', kind: 'enemy_bubble', element: 'none', x: e.x, y: e.y, vx: Math.cos(a) * 215, vy: Math.sin(a) * 215, radius: 11, damage: e.damage, vibDamage: 0, critChance: 0, pierce: 0, bouncesLeft: 0, life: 4, maxLife: 4, rot: 0, rotSpeed: 0, color: '#60a5fa', hitIds: new Set(), parryable: k % 2 === 0 });
+                this.projectiles.push({ id: this.nextEntityId++, owner: 'enemy', coopActor: 'enemy', kind: 'enemy_bubble', element: 'none', x: e.x, y: e.y, vx: Math.cos(a) * 215, vy: Math.sin(a) * 215, radius: 11, damage: e.damage, vibDamage: 0, critChance: 0, pierce: 0, bouncesLeft: 0, life: 4, maxLife: 4, rot: 0, rotSpeed: 0, color: '#60a5fa', hitIds: new Set(), parryable: k % 2 === 0 });
               }
             }
           } else if (e.echoId === 'dragon_of_dirge') {
@@ -2980,14 +3859,14 @@ export class GameEngine {
             e.parryWindowMax = 0.62;
             e.comboStep = (e.comboStep + 1) % 2;
             if (e.comboStep === 0) {
-              this.groundZones.push({ id: this.nextEntityId++, kind: 'lamentation_domain', x: active.x, y: active.y, radius: 155, life: 6.0, maxLife: 6.0, damage: e.damage * 0.7, tickCd: 0.25, owner: 'enemy' });
+              this.groundZones.push({ id: this.nextEntityId++, kind: 'lamentation_domain', x: targetEnt.x, y: targetEnt.y, radius: 155, life: 6.0, maxLife: 6.0, damage: e.damage * 0.7, tickCd: 0.25, owner: 'enemy' });
             } else {
               // Sky-dive parry ring + 3 tracking fire spikes!
-              this.groundZones.push({ id: this.nextEntityId++, kind: 'boss_red_circle', x: active.x, y: active.y, radius: 120, life: 0.85, maxLife: 0.85, damage: e.damage * 1.15, tickCd: 0, owner: 'enemy' });
+              this.groundZones.push({ id: this.nextEntityId++, kind: 'boss_red_circle', x: targetEnt.x, y: targetEnt.y, radius: 120, life: 0.85, maxLife: 0.85, damage: e.damage * 1.15, tickCd: 0, owner: 'enemy' });
               const baseA = Math.atan2(dy, dx);
               for (let k = -1; k <= 1; k++) {
                 const a = baseA + k * 0.3;
-                this.projectiles.push({ id: this.nextEntityId++, owner: 'enemy', kind: 'enemy_spike', element: 'none', x: e.x, y: e.y, vx: Math.cos(a) * 270, vy: Math.sin(a) * 270, radius: 12, damage: e.damage * 0.85, vibDamage: 0, critChance: 0, pierce: 0, bouncesLeft: 0, life: 3.4, maxLife: 3.4, rot: a, rotSpeed: 0, color: '#fb923c', hitIds: new Set(), parryable: true });
+                this.projectiles.push({ id: this.nextEntityId++, owner: 'enemy', coopActor: 'enemy', kind: 'enemy_spike', element: 'none', x: e.x, y: e.y, vx: Math.cos(a) * 270, vy: Math.sin(a) * 270, radius: 12, damage: e.damage * 0.85, vibDamage: 0, critChance: 0, pierce: 0, bouncesLeft: 0, life: 3.4, maxLife: 3.4, rot: a, rotSpeed: 0, color: '#fb923c', hitIds: new Set(), parryable: true });
               }
             }
           } else {
@@ -3005,7 +3884,7 @@ export class GameEngine {
                   e.attackCd = 1.05;
                 } else {
                   for (let p = 0; p < 5; p++) {
-                    this.groundZones.push({ id: this.nextEntityId++, kind: 'hecate_petal_bomb', x: active.x + this.rng.range(-180, 180), y: active.y + this.rng.range(-150, 150), radius: 88, life: 1.0 + p * 0.2, maxLife: 1.0 + p * 0.2, damage: e.damage, tickCd: 0, owner: 'enemy' });
+                    this.groundZones.push({ id: this.nextEntityId++, kind: 'hecate_petal_bomb', x: targetEnt.x + this.rng.range(-180, 180), y: targetEnt.y + this.rng.range(-150, 150), radius: 88, life: 1.0 + p * 0.2, maxLife: 1.0 + p * 0.2, damage: e.damage, tickCd: 0, owner: 'enemy' });
                   }
                   e.attackCd = 2.6 / aggro;
                 }
@@ -3017,7 +3896,7 @@ export class GameEngine {
               e.attackCd = (e.phase === 2 ? 0.74 : 2.5) / aggro;
               if (!this.modeCtrl.hecateDrillActive) {
                 for (let p = 0; p < 3; p++) {
-                  this.groundZones.push({ id: this.nextEntityId++, kind: 'hecate_petal_bomb', x: active.x + this.rng.range(-150, 150), y: active.y + this.rng.range(-130, 130), radius: 85, life: 1.0 + p * 0.25, maxLife: 1.0 + p * 0.25, damage: e.damage, tickCd: 0, owner: 'enemy' });
+                  this.groundZones.push({ id: this.nextEntityId++, kind: 'hecate_petal_bomb', x: targetEnt.x + this.rng.range(-150, 150), y: targetEnt.y + this.rng.range(-130, 130), radius: 85, life: 1.0 + p * 0.25, maxLife: 1.0 + p * 0.25, damage: e.damage, tickCd: 0, owner: 'enemy' });
                 }
               }
             }
@@ -3028,7 +3907,15 @@ export class GameEngine {
       if (!e.isBoss && !e.mimicDisguised) this.resolvePillarCollisions(e);
       e.x = clamp(e.x, WORLD_W / 2 - this.arenaHalfW, WORLD_W / 2 + this.arenaHalfW);
       e.y = clamp(e.y, WORLD_H / 2 - this.arenaHalfH, WORLD_H / 2 + this.arenaHalfH);
-      if (dist < e.radius + active.radius - 6) this.damagePlayer(e.damage);
+      if (this.coopActive) {
+        for (const actor of this.getLivingCoopActors()) {
+          if (Math.hypot(actor.entity.x - e.x, actor.entity.y - e.y) < e.radius + actor.entity.radius - 6) {
+            this.damageCoopActor(actor, e.damage);
+          }
+        }
+      } else if (dist < e.radius + active.radius - 6) {
+        this.damagePlayer(e.damage);
+      }
     }
   }
 
@@ -3116,6 +4003,15 @@ export class GameEngine {
   private damagePlayer(raw: number): void {
     const active = this.getActiveLeader();
     if (active.invulnTimer > 0) return;
+    // Phoebe RMB Golden Hexagonal Dome absorbs hit into +18 Prayer!
+    if (this.phoebeShieldTimer > 0 && active.id === 'phoebe') {
+      this.phoebePrayer = Math.min(100, this.phoebePrayer + 18);
+      active.invulnTimer = 0.35;
+      this.audio.playMirrorRing();
+      this.particles.burst(active.x, active.y - 24, 10, { colors: ['#fde047', '#ffffff'], shape: 'star', speedMax: 200 });
+      this.pushJudgment('穹顶壁垒吸收! +18祈愿', '#fde047');
+      return;
+    }
     // 【大草帽绝对领域】every 12s auto-blocks 1 hit & counter-stuns nearby enemies!
     if (this.getMetaphorLv('strawhat_aegis') > 0 && this.aegisCooldown <= 0) {
       this.aegisCooldown = 12;
@@ -3155,6 +4051,42 @@ export class GameEngine {
       const pk = this.pickups[i];
       pk.life -= dt;
       if (pk.life <= 0) { this.pickups.splice(i, 1); continue; }
+      if (this.coopActive && this.coopP1 && this.coopP2) {
+        // Shared drops, independent pickup per player (xp shared; ticket/skewer tracked per player!)
+        if (pk.kind === 'xp') {
+          const near = this.getNearestCoopTarget(pk.x, pk.y).entity;
+          const dx = near.x - pk.x; const dy = near.y - pk.y; const d = Math.hypot(dx, dy) || 1;
+          if (d < 165 || pk.magnetized) { pk.magnetized = true; pk.vx = (dx / d) * 480; pk.vy = (dy / d) * 480; }
+          pk.x += pk.vx * dt; pk.y += pk.vy * dt;
+          if (d < 36) {
+            this.xp += pk.value;
+            this.pickups.splice(i, 1);
+            if (this.xp >= this.xpNext) this.levelUp();
+          }
+          continue;
+        }
+        // Skewer & Ticket: each player can independently pick up their own share!
+        const checkPlayer = (actor: CoopCombatantState, flag: 'pickedByP1' | 'pickedByP2') => {
+          if (pk[flag] || actor.downedTimer > 0) return;
+          const d = Math.hypot(actor.entity.x - pk.x, actor.entity.y - pk.y);
+          if (d < 46) {
+            pk[flag] = true;
+            if (pk.kind === 'skewer') {
+              const blockSkewer = this.modeCtrl.hasCrisis('no_skewer') || (this.mode === 'tower' && this.modeCtrl.towerAffix.id === 'crit_no_heal');
+              if (!blockSkewer) {
+                actor.hp = Math.min(actor.maxHp, actor.hp + pk.value);
+                this.metaSave.cumulativeStats.skewers += 1;
+              }
+            } else {
+              this.runTickets += pk.value;
+            }
+          }
+        };
+        checkPlayer(this.coopP1, 'pickedByP1');
+        checkPlayer(this.coopP2, 'pickedByP2');
+        if (pk.pickedByP1 && pk.pickedByP2) this.pickups.splice(i, 1);
+        continue;
+      }
       const dx = active.x - pk.x; const dy = active.y - pk.y; const d = Math.hypot(dx, dy) || 1;
       if (d < 155 || pk.magnetized) { pk.magnetized = true; pk.vx = (dx / d) * 480; pk.vy = (dy / d) * 480; }
       pk.x += pk.vx * dt; pk.y += pk.vy * dt;
@@ -3181,7 +4113,87 @@ export class GameEngine {
     this.level++;
     this.xpNext = Math.round(52 + this.level * 26);
     this.forceGoldNextLevelUp = false;
+    if (this.coopActive) {
+      this.startCoopLevelUpSync();
+      return;
+    }
     this.openLevelUpChoices();
+  }
+
+  private rollThreeUpgradeChoices(forceGold: boolean): UpgradeChoice[] {
+    const available = [...ALL_METAPHOR_IDS].filter((id) => (this.metaphors.get(id) ?? 0) < METAPHOR_DEFS[id].maxLevel);
+    const goldPool = available.filter((id) => METAPHOR_DEFS[id].isMetamorphosis);
+    const normalPool = available.filter((id) => !METAPHOR_DEFS[id].isMetamorphosis);
+    this.rng.shuffle(goldPool);
+    this.rng.shuffle(normalPool);
+    const picked: UpgradeMetaphorId[] = [];
+    if ((this.forceAllMetamorph || forceGold) && goldPool.length > 0) {
+      picked.push(...goldPool.slice(0, 3));
+    } else {
+      if (goldPool.length > 0) picked.push(goldPool[0]);
+      const rest = [...goldPool.slice(1), ...normalPool];
+      this.rng.shuffle(rest);
+      while (picked.length < 3 && rest.length > 0) picked.push(rest.shift()!);
+    }
+    return picked.map((id) => {
+      const d = METAPHOR_DEFS[id];
+      return { id, name: d.name, owner: d.owner, level: (this.metaphors.get(id) ?? 0) + 1, maxLevel: d.maxLevel, icon: d.icon, tag: d.tag, description: d.description, tradeoff: d.tradeoff, flavor: d.flavor, isMetamorphosis: d.isMetamorphosis };
+    });
+  }
+
+  private startCoopLevelUpSync(): void {
+    if (this.coopRole !== 'host') return;
+    this.camera.reset(this.getShakeDomTargets());
+    this.audio.playLevelUp();
+    this.upgradeChoices = this.rollThreeUpgradeChoices(this.forceGoldNextLevelUp);
+    this.coopLevelUpP2Choices = this.rollThreeUpgradeChoices(this.forceGoldNextLevelUp);
+    this.forceGoldNextLevelUp = false;
+    this.coopLevelUpActive = true;
+    this.coopLevelUpSec = 20.0;
+    this.coopLevelUpP1Done = false;
+    this.coopLevelUpP2Done = false;
+    this.coopNet.send({
+      t: 'LEVELUP_START',
+      level: this.level,
+      choices: this.coopLevelUpP2Choices,
+      sec: 20,
+    });
+    this.coopNet.send({ t: 'SNAP', data: this.buildCoopWorldSnapshot() });
+    this.emitHud();
+  }
+
+  public selectCoopUpgrade(id: UpgradeMetaphorId): void {
+    if (!this.coopActive) {
+      this.selectUpgrade(id);
+      return;
+    }
+    if (this.coopRole === 'host') {
+      if (!this.coopLevelUpActive || this.coopLevelUpP1Done) return;
+      this.metaphors.set(id, (this.metaphors.get(id) ?? 0) + 1);
+      this.coopP1?.metaphors.set(id, (this.coopP1.metaphors.get(id) ?? 0) + 1);
+      this.coopLevelUpP1Done = true;
+      if (this.coopLevelUpP1Done && this.coopLevelUpP2Done) {
+        this.finishCoopLevelUp();
+      } else {
+        this.coopNet.send({ t: 'SNAP', data: this.buildCoopWorldSnapshot() });
+        this.emitHud();
+      }
+    } else if (this.coopClientLevelUp && !this.coopClientLevelUp.myPicked) {
+      this.coopClientLevelUp = { ...this.coopClientLevelUp, myPicked: true };
+      this.coopNet.send({ t: 'LEVELUP_PICK', id });
+      this.emitHud();
+    }
+  }
+
+  private finishCoopLevelUp(): void {
+    this.coopLevelUpActive = false;
+    this.coopLevelUpSec = 0;
+    this.coopLevelUpP1Done = false;
+    this.coopLevelUpP2Done = false;
+    this.loop?.resetClock(); // Clamp next frame dt <= 0.05s!
+    this.input.clearPending();
+    this.coopNet.send({ t: 'SNAP', data: this.buildCoopWorldSnapshot() });
+    this.emitHud();
   }
 
   private openLevelUpChoices(): void {
@@ -3334,15 +4346,88 @@ export class GameEngine {
       phoebeSkinId: this.metaSave.equippedSkins.phoebe,
       phrolovaSkinId: this.metaSave.equippedSkins.phrolova,
       newlyUnlockedAchievements: [],
+      coopSummary:
+        this.coopActive && this.coopP1 && this.coopP2
+          ? {
+              roomCode: this.coopNet.roomCode || 'COOP',
+              overloadCount: this.coopOverloadCount,
+              p1: {
+                slot: 'p1',
+                char: this.coopP1.char,
+                skinId: this.coopP1.skinId,
+                weaponId: this.coopP1.weaponId,
+                weaponRefine: this.coopP1.weaponRefine,
+                damage: Math.round(this.coopP1.damageDealt),
+                parries: this.coopP1.parries,
+                perfectDodges: this.coopP1.perfectDodges,
+                rescues: this.coopP1.rescues,
+                peakDps: Math.round(this.coopP1.peakDps),
+              },
+              p2: {
+                slot: 'p2',
+                char: this.coopP2.char,
+                skinId: this.coopP2.skinId,
+                weaponId: this.coopP2.weaponId,
+                weaponRefine: this.coopP2.weaponRefine,
+                damage: Math.round(this.coopP2.damageDealt),
+                parries: this.coopP2.parries,
+                perfectDodges: this.coopP2.perfectDodges,
+                rescues: this.coopP2.rescues,
+                peakDps: Math.round(this.coopP2.peakDps),
+              },
+            }
+          : undefined,
     };
     this.metaSave = applyRunToMeta(this.metaSave, summary);
     summary.newlyUnlockedAchievements = this.metaSave.unlockedAchievements.filter((id) => !prevAchSet.has(id));
     this.summary = summary;
     this.phase = victory ? 'victory' : 'gameover';
+    if (this.coopActive && this.coopRole === 'host' && summary.coopSummary) {
+      this.coopNet.send({
+        t: 'MATCH_END',
+        victory,
+        kills: this.kills,
+        timeSec: this.timeSec,
+        p1Dmg: summary.coopSummary.p1.damage,
+        p2Dmg: summary.coopSummary.p2.damage,
+        parryCount: this.parryCount,
+        staggerCount: this.staggerCount,
+        perfectDodges: this.perfectDodges,
+        hologramStars,
+        towerFloor: summary.towerFloor,
+        towerStars: summary.towerStars,
+        dpsSamples: summary.dpsSamples.slice(-60),
+        peakDps: summary.peakDps,
+        damageBreakdown: summary.damageBreakdown,
+        coopSummary: summary.coopSummary,
+      });
+    }
     this.emitHud();
   }
 
   private buildRadarDots(): RadarDot[] {
+    if (this.coopActive && this.coopP1 && this.coopP2) {
+      const isClient = this.coopRole === 'client';
+      const me = isClient ? this.coopP2 : this.coopP1;
+      const mate = isClient ? this.coopP1 : this.coopP2;
+      const dots: RadarDot[] = [
+        { nx: me.entity.x / WORLD_W, ny: me.entity.y / WORLD_H, kind: 'player' },
+        { nx: mate.entity.x / WORLD_W, ny: mate.entity.y / WORLD_H, kind: 'teammate' },
+      ];
+      const dropSrc = isClient ? this.coopSync.clientDrops : this.echoDrops;
+      for (const d of dropSrc) dots.push({ nx: d.x / WORLD_W, ny: d.y / WORLD_H, kind: 'echo_drop' });
+      if (this.biomeStage === 3) for (const s of this.spotlights) dots.push({ nx: s.x / WORLD_W, ny: s.y / WORLD_H, kind: 'spotlight', r: s.radius / WORLD_W });
+      const enemySrc = isClient ? Array.from(this.coopSync.clientEnemies.values()) : this.allLivingTargets();
+      for (const e of enemySrc) {
+        if (e.isBoss) dots.push({ nx: e.x / WORLD_W, ny: e.y / WORLD_H, kind: 'boss' });
+        else if (e.isRed120) dots.push({ nx: e.x / WORLD_W, ny: e.y / WORLD_H, kind: 'red120' });
+        else if (e.isShiny) dots.push({ nx: e.x / WORLD_W, ny: e.y / WORLD_H, kind: 'shiny' });
+        else if (e.mimicDisguised) dots.push({ nx: e.x / WORLD_W, ny: e.y / WORLD_H, kind: 'chest' });
+        else if (e.isElite) dots.push({ nx: e.x / WORLD_W, ny: e.y / WORLD_H, kind: 'elite' });
+        else dots.push({ nx: e.x / WORLD_W, ny: e.y / WORLD_H, kind: 'enemy' });
+      }
+      return dots;
+    }
     const active = this.getActiveLeader();
     const dots: RadarDot[] = [{ nx: active.x / WORLD_W, ny: active.y / WORLD_H, kind: 'player' }];
     if (this.boss) dots.push({ nx: this.boss.x / WORLD_W, ny: this.boss.y / WORLD_H, kind: 'boss' });
@@ -3358,6 +4443,34 @@ export class GameEngine {
     return dots;
   }
 
+  private buildCoopRenderItem(actor: CoopCombatantState, isLocal: boolean): CoopHeroRenderItem {
+    return {
+      slot: actor.slot,
+      isLocal,
+      char: actor.char,
+      skinId: actor.skinId,
+      weaponId: actor.weaponId,
+      entity: actor.entity,
+      anim: actor.lastAnim,
+      actionPose: actor.pose,
+      facingLeft: actor.facingLeft,
+      weaponSwing: actor.weaponSwing,
+      aimAngle: actor.aimAngle,
+      hp: actor.hp,
+      maxHp: actor.maxHp,
+      stance: actor.stance,
+      reincarnation: actor.reincarnation,
+      gliding: actor.gliding,
+      stamina: actor.stamina,
+      shieldActive: actor.shieldTimer > 0,
+      grappleActive: actor.grappleState !== null,
+      downedSec: actor.downedTimer,
+      rescueProgress: actor.rescueProgress,
+      haloColor: SKIN_DEFS[actor.skinId]?.haloColor,
+      trailColor: SKIN_DEFS[actor.skinId]?.trailColor,
+    };
+  }
+
   private render(): void {
     if (!this.renderer) return;
     const mp = this.input.getMouseScreenPos();
@@ -3371,14 +4484,47 @@ export class GameEngine {
       this.camera.shakeOffsetY = 0;
       if (this.phase === 'menu') this.camera.zoom = 1;
     }
-    const activeHero = this.getActiveLeader();
+
+    const inCoop = this.coopActive && this.coopP1 !== null && this.coopP2 !== null;
+    const isClient = inCoop && this.coopRole === 'client';
+    const localActor = inCoop ? (isClient ? this.coopP2! : this.coopP1!) : null;
+    const activeHero = localActor ? localActor.entity : this.getActiveLeader();
+    const renderAimX = this.touchMode
+      ? (this.lockedTarget ? this.lockedTarget.x : activeHero.x + this.lastMoveDirX * 260)
+      : mp.x + this.camX;
+    const renderAimY = this.touchMode
+      ? (this.lockedTarget ? this.lockedTarget.y : activeHero.y + this.lastMoveDirY * 260)
+      : mp.y + this.camY;
+
+    let renderEnemies = this.enemies;
+    let renderBoss = this.boss;
+    if (isClient) {
+      const allClientEnemies = Array.from(this.coopSync.clientEnemies.values());
+      renderBoss = allClientEnemies.find((e) => e.isBoss) ?? null;
+      renderEnemies = allClientEnemies.filter((e) => !e.isBoss);
+    }
+    const renderHecate = isClient ? this.coopSync.clientHecate : this.hecatePhantom;
+    const localGrappleCd = localActor ? localActor.grappleCd : this.grappleCooldown;
+    const localGrappleState = localActor ? localActor.grappleState : this.grappleState;
+
     this.renderer.render(
       this.ctx,
       {
         timeSec: this.timeSec,
         beatPulse,
         vfxQuality: this.settings.vfxQuality,
+        isMobilePerf: this.mobilePerf,
+        teammateVfxOpacity: this.settings.teammateVfxOpacity,
+        lockedTargetPos: this.touchMode && this.lockedTarget ? { x: this.lockedTarget.x, y: this.lockedTarget.y, radius: this.lockedTarget.radius, isBoss: this.lockedTarget.isBoss } : null,
+        coopView: inCoop
+          ? {
+              localSlot: isClient ? 'p2' : 'p1',
+              p1: this.buildCoopRenderItem(this.coopP1!, !isClient),
+              p2: this.buildCoopRenderItem(this.coopP2!, isClient),
+            }
+          : undefined,
         vfx: this.vfx,
+        actionSprites: this.actionSprites,
         camera: this.camera,
         biomeStage: this.biomeStage,
         arenaRingRadius: this.arenaRingRadius,
@@ -3393,12 +4539,17 @@ export class GameEngine {
         showParryPrompt: this.mode === 'tutorial' || this.parryHintsShown <= 3,
         viewW: this.viewW,
         viewH: this.viewH,
-        leaderId: this.leader,
+        leaderId: localActor ? localActor.char : this.leader,
         phoebe: this.phoebe,
         phoebeAnim: this.lastPhoebeAnim,
         phoebeStance: this.phoebeStance,
         phoebeSkinId: this.metaSave.equippedSkins.phoebe,
         phoebeWeaponId: this.metaSave.equippedWeapons.phoebe,
+        phoebeActionPose: this.phoebeActionPose,
+        phoebeFacingLeft: this.phoebeFacingLeft,
+        phoebeWeaponSwing: this.phoebeWeaponSwing,
+        phoebeAimAngle: this.phoebeAimAngle,
+        phoebeShieldActive: this.phoebeShieldTimer > 0,
         phoebeHaloColor: SKIN_DEFS[this.metaSave.equippedSkins.phoebe]?.haloColor,
         phoebeTrailColor: SKIN_DEFS[this.metaSave.equippedSkins.phoebe]?.trailColor,
         phrolova: this.phrolova,
@@ -3406,20 +4557,27 @@ export class GameEngine {
         phrolovaReincarnation: this.phrolovaReincarnation,
         phrolovaSkinId: this.metaSave.equippedSkins.phrolova,
         phrolovaWeaponId: this.metaSave.equippedWeapons.phrolova,
+        phrolovaActionPose: this.phrolovaActionPose,
+        phrolovaFacingLeft: this.phrolovaFacingLeft,
+        phrolovaWeaponSwing: this.phrolovaWeaponSwing,
+        phrolovaAimAngle: this.phrolovaAimAngle,
         phrolovaHaloColor: SKIN_DEFS[this.metaSave.equippedSkins.phrolova]?.haloColor,
         phrolovaTrailColor: SKIN_DEFS[this.metaSave.equippedSkins.phrolova]?.trailColor,
-        phrolovaMaestroActive: this.hecatePhantom !== null,
-        mirrorRings: this.mirrorRings,
-        hecatePhantom: this.hecatePhantom,
-        trioHecateActive: this.hecatePhantom !== null && this.getMetaphorLv('trio_hecate') > 0,
-        lilyNodes: this.lilyNodes,
+        phrolovaMaestroActive: renderHecate !== null,
+        mirrorRings: isClient ? this.coopSync.clientRings : this.mirrorRings,
+        hecatePhantom: renderHecate,
+        trioHecateActive: renderHecate !== null && this.getMetaphorLv('trio_hecate') > 0,
+        lilyNodes: isClient ? this.coopSync.clientLilies : this.lilyNodes,
         lilyChainActive: this.getMetaphorLv('lily_chain') > 0,
-        phoebeGliding: this.phoebeGliding,
-        phoebeStamina: this.phoebeStamina,
+        phoebeGliding: localActor ? localActor.gliding : this.phoebeGliding,
+        phoebeStamina: localActor ? localActor.stamina : this.phoebeStamina,
         aegisReady: this.getMetaphorLv('strawhat_aegis') > 0 && this.aegisCooldown <= 0,
         grappleAnchors: this.grappleAnchors,
-        grappleState: this.grappleState,
-        grappleLockTarget: this.phase === 'playing' && !this.grappleState && this.grappleCooldown <= 0 ? this.getSmartGrappleTarget(this.getActiveLeader(), mp.x + this.camX, mp.y + this.camY) : null,
+        grappleState: localGrappleState,
+        grappleLockTarget:
+          this.phase === 'playing' && !localGrappleState && localGrappleCd <= 0
+            ? this.getSmartGrappleTargetForBoss(activeHero, renderAimX, renderAimY, renderBoss)
+            : null,
         intermissionActive: this.intermissionActive,
         arenaHalfW: this.arenaHalfW,
         arenaHalfH: this.arenaHalfH,
@@ -3429,14 +4587,14 @@ export class GameEngine {
         picnicPads: this.picnicPads,
         fissures: this.fissures,
         spotlights: this.spotlights,
-        enemies: this.enemies,
-        boss: this.boss,
-        echoDrops: this.echoDrops,
-        groundZones: this.groundZones,
-        projectiles: this.projectiles,
-        pickups: this.pickups,
+        enemies: renderEnemies,
+        boss: renderBoss,
+        echoDrops: (isClient ? this.coopSync.clientDrops : this.echoDrops).filter((d) => !inCoop || (isClient ? !d.pickedByP2 : !d.pickedByP1)),
+        groundZones: isClient ? this.coopSync.clientZones : this.groundZones,
+        projectiles: isClient ? Array.from(this.coopSync.clientProjs.values()) : this.projectiles,
+        pickups: (isClient ? this.coopSync.clientPickups : this.pickups).filter((pk) => !inCoop || (isClient ? !pk.pickedByP2 : !pk.pickedByP1)),
         shockwaves: this.shockwaves,
-        lasers: this.lasers,
+        lasers: isClient ? this.coopSync.clientLasers : this.lasers,
         overheadBubbles: this.overheadBubbles,
         mouseWorldX: mp.x + this.camX,
         mouseWorldY: mp.y + this.camY,
@@ -3446,10 +4604,42 @@ export class GameEngine {
     );
   }
 
+  private getSmartGrappleTargetForBoss(
+    hero: CharacterEntity,
+    mx: number,
+    my: number,
+    bossRef: EchoEnemyEntity | null
+  ): { x: number; y: number; isBossPlunge: boolean } | null {
+    if (bossRef && bossRef.staggerTimer > 0 && Math.hypot(bossRef.x - hero.x, bossRef.y - hero.y) <= 780) {
+      return { x: bossRef.x, y: bossRef.y - 24, isBossPlunge: true };
+    }
+    return this.getSmartGrappleTarget(hero, mx, my);
+  }
+
   private emitHud(): void {
-    const active = this.getActiveLeader();
-    const nearbyDrop = this.echoDrops.find((d) => Math.hypot(d.x - active.x, d.y - active.y) < 125);
+    const inCoop = this.coopActive && this.coopP1 !== null && this.coopP2 !== null;
+    const isClient = inCoop && this.coopRole === 'client';
+    const me = inCoop ? (isClient ? this.coopP2! : this.coopP1!) : null;
+    const mate = inCoop ? (isClient ? this.coopP1! : this.coopP2!) : null;
+
+    const active = me ? me.entity : this.getActiveLeader();
+    const dropList = (isClient ? this.coopSync.clientDrops : this.echoDrops).filter(
+      (d) => !inCoop || (isClient ? !d.pickedByP2 : !d.pickedByP1)
+    );
+    const ringList = isClient ? this.coopSync.clientRings : this.mirrorRings;
+    const hecateRef = isClient ? this.coopSync.clientHecate : this.hecatePhantom;
+    const enemyList = isClient ? Array.from(this.coopSync.clientEnemies.values()) : this.allLivingTargets();
+    const bossRef = isClient ? (enemyList.find((e) => e.isBoss) ?? null) : this.boss;
+    const projList = isClient ? Array.from(this.coopSync.clientProjs.values()) : this.projectiles;
+
+    const nearbyDrop = dropList.find((d) => Math.hypot(d.x - active.x, d.y - active.y) < 125);
     const tier = this.style.getTier();
+    const curLeader = me ? me.char : this.leader;
+    const curHp = me ? me.hp : this.hp;
+    const curMaxHp = me ? me.maxHp : this.maxHp;
+    const curGrappleCd = me ? me.grappleCd : this.grappleCooldown;
+    const curGrappleState = me ? me.grappleState : this.grappleState;
+
     this.onHudUpdate({
       phase: this.phase,
       mode: this.mode,
@@ -3459,42 +4649,57 @@ export class GameEngine {
       seed: this.currentSeed,
       timeSec: this.timeSec,
       maxTimeSec: RUN_DURATION_SEC,
-      leader: this.leader,
-      hp: Math.round(this.hp),
-      maxHp: this.maxHp,
+      leader: curLeader,
+      hp: Math.max(0, Math.round(curHp)),
+      maxHp: curMaxHp,
       xp: this.xp,
       xpNext: this.xpNext,
       level: this.level,
       kills: this.kills,
       tickets: this.runTickets,
-      phoebePrayer: Math.round(this.phoebePrayer),
-      phoebeFervor: Math.round(this.phoebeFervor),
-      phoebeStance: this.phoebeStance,
-      phoebeSkillCd: this.phoebeSkillCd,
-      phoebeMirrorActive: this.mirrorRings.length > 0,
-      phoebeMirrorCount: this.mirrorRings.length,
-      phoebeLibCd: this.phoebeLibCd,
+      phoebePrayer: Math.round(me ? me.prayer : this.phoebePrayer),
+      phoebeFervor: Math.round(me ? me.fervor : this.phoebeFervor),
+      phoebeStance: me ? me.stance : this.phoebeStance,
+      phoebeSkillCd: me ? me.skillCd : this.phoebeSkillCd,
+      phoebeMirrorActive: ringList.length > 0,
+      phoebeMirrorCount: ringList.length,
+      phoebeLibCd: me ? me.libCd : this.phoebeLibCd,
       phoebeLibMaxCd: this.phoebeLibMaxCd,
-      phoebeHeavyReady: this.phoebeHeavyReady,
-      phoebeGliding: this.phoebeGliding,
-      phoebeStamina: Math.round(this.phoebeStamina),
-      grappleReady: this.grappleCooldown <= 0,
-      grappleLockedBoss: Boolean(this.boss && this.boss.staggerTimer > 0 && Math.hypot(this.boss.x - active.x, this.boss.y - active.y) <= 780),
+      phoebeHeavyReady: me ? me.fervor >= (me.stance === 'absolution' ? 15 : 30) : this.phoebeHeavyReady,
+      phoebeGliding: me ? me.gliding : this.phoebeGliding,
+      phoebeStamina: Math.round(me ? me.stamina : this.phoebeStamina),
+      phoebeShieldActive: me ? me.shieldTimer > 0 : this.phoebeShieldTimer > 0,
+      phoebeShieldCd: me ? me.shieldCd : this.phoebeShieldCd,
+      phrolovaWaltzCd: me ? me.waltzCd : this.phrolovaWaltzCd,
+      requiemReady: hecateRef !== null && !(me ? me.requiemUsed : this.requiemUsedThisUlt),
+      dualUltCharge: Math.round(this.dualUltCharge),
+      phoebeMirrorCombo: me ? me.mirrorCombo : this.phoebeMirrorCombo,
+      grappleReady: curGrappleCd <= 0,
+      grappleLockedBoss: Boolean(bossRef && bossRef.staggerTimer > 0 && Math.hypot(bossRef.x - active.x, bossRef.y - active.y) <= 780),
+      hasGrappleTarget: (() => {
+        if (curGrappleCd > 0 || curGrappleState) return false;
+        const ax = this.touchMode && this.lockedTarget ? this.lockedTarget.x : active.x + this.lastMoveDirX * 260;
+        const ay = this.touchMode && this.lockedTarget ? this.lockedTarget.y : active.y + this.lastMoveDirY * 260;
+        return this.getSmartGrappleTargetForBoss(active, ax, ay, bossRef) !== null;
+      })(),
+      hasParryThreatNear:
+        enemyList.some((e) => e.parryWindowTimer > 0 && Math.hypot(e.x - active.x, e.y - active.y) <= 360) ||
+        projList.some((p) => p.owner === 'enemy' && p.parryable && Math.hypot(p.x - active.x, p.y - active.y) <= 170),
       aegisReady: this.getMetaphorLv('strawhat_aegis') > 0 && this.aegisCooldown <= 0,
-      phrolovaNotes: [...this.phrolovaNotes],
-      phrolovaAftersound: this.phrolovaAftersound,
-      phrolovaReincarnation: this.phrolovaReincarnation,
-      phrolovaTuned: this.phrolovaTuned,
-      phrolovaMaestroActive: this.hecatePhantom !== null,
-      phrolovaMaestroRemaining: this.hecatePhantom ? this.hecatePhantom.life : 0,
-      phrolovaSkillCd: this.phrolovaSkillCd,
-      phrolovaLibCd: this.phrolovaLibCd,
+      phrolovaNotes: me ? [...me.notes] : [...this.phrolovaNotes],
+      phrolovaAftersound: me ? me.aftersound : this.phrolovaAftersound,
+      phrolovaReincarnation: me ? me.reincarnation : this.phrolovaReincarnation,
+      phrolovaTuned: me ? me.tuned : this.phrolovaTuned,
+      phrolovaMaestroActive: hecateRef !== null,
+      phrolovaMaestroRemaining: hecateRef ? hecateRef.life : 0,
+      phrolovaSkillCd: me ? me.skillCd : this.phrolovaSkillCd,
+      phrolovaLibCd: me ? me.libCd : this.phrolovaLibCd,
       concerto: Math.round(this.concerto),
       dodgeCdRatio: clamp(1 - active.dodgeCooldown / 0.65, 0, 1),
-      dodgeCounterReady: this.dodgeCounterTimer > 0,
+      dodgeCounterReady: (me ? me.dodgeCounterTimer : this.dodgeCounterTimer) > 0,
       timeFreezeActive: this.timeFreezeTimer > 0,
-      echoSkillCd: this.echoSkillCd,
-      echoSkillMaxCd: this.echoSkillMaxCd,
+      echoSkillCd: me ? me.echoCd : this.echoSkillCd,
+      echoSkillMaxCd: me ? me.echoMaxCd : this.echoSkillMaxCd,
       echoCostUsed: totalEchoCost(this.equippedEchoes),
       echoCostMax: MAX_ECHO_COST,
       tuners: this.tuners,
@@ -3526,17 +4731,18 @@ export class GameEngine {
           if (!this.tutorialSteps[4]) return '步骤 5：瞄准发光锚点按 T 钩锁飞跃！';
           return '🎉 新手教学全部完成！即将返回主菜单...';
         }
-        if (this.boss && this.boss.staggerTimer > 0 && this.grappleCooldown <= 0) return 'Boss 破韧！按 T 钩锁下落猛击！';
-        if (this.concerto >= 100) return '协奏满！按 Tab 触发变奏切人！';
-        if (this.leader === 'phrolova' && this.phrolovaTuned && !this.hecatePhantom) return '定音就绪！按 R 召唤赫卡忒！';
-        if (this.leader === 'phrolova' && this.phrolovaNotes.length >= 6) return '6 乐声满！长按左键 · 谱曲终末！';
-        if (this.leader === 'phoebe' && this.phoebePrayer >= 100) return '祈愿满！长按 E·告解 / 长按左键·赦罪';
-        const parryNear = this.allLivingTargets().some((e) => e.parryWindowTimer > 0 && Math.hypot(e.x - active.x, e.y - active.y) <= 340);
+        if (bossRef && bossRef.staggerTimer > 0 && curGrappleCd <= 0) return 'Boss 破韧！按 T 钩锁下落猛击！';
+        if (inCoop && this.dualUltCharge >= 100) return '双人合体槽满！按 G（2秒内双人同按触发双倍超载）！';
+        if (!inCoop && this.concerto >= 100) return '协奏满！按 Tab 触发变奏切人！';
+        if (curLeader === 'phrolova' && (me ? me.tuned : this.phrolovaTuned) && !hecateRef) return '定音就绪！按 R 召唤赫卡忒！';
+        if (curLeader === 'phrolova' && (me ? me.notes.length : this.phrolovaNotes.length) >= 6) return '6 乐声满！长按左键 · 谱曲终末！';
+        if (curLeader === 'phoebe' && (me ? me.prayer : this.phoebePrayer) >= 100) return '祈愿满！长按 E·告解 / 长按左键·赦罪';
+        const parryNear = enemyList.some((e) => e.parryWindowTimer > 0 && Math.hypot(e.x - active.x, e.y - active.y) <= 340);
         if (parryNear) return '黄白双圈闪烁！按 Space 逆势回击！';
         return null;
       })(),
       dodgeCooldownSec: Math.max(0, active.dodgeCooldown),
-      grappleCooldownSec: Math.max(0, this.grappleCooldown),
+      grappleCooldownSec: Math.max(0, curGrappleCd),
       tutorialActive: this.mode === 'tutorial',
       tutorialSteps: [...this.tutorialSteps],
       tutorialCompleteBanner: this.mode === 'tutorial' && this.tutorialSteps.every(Boolean),
@@ -3574,23 +4780,23 @@ export class GameEngine {
       lastJudgment: this.lastJudgment ? { id: this.lastJudgment.id, text: this.lastJudgment.text, color: this.lastJudgment.color } : null,
       beatPhase: this.audio.getBeatPhase(),
       beatIndex: this.audio.getBeatIndexInBar(),
-      phoebeSkinId: this.metaSave.equippedSkins.phoebe,
-      phrolovaSkinId: this.metaSave.equippedSkins.phrolova,
+      phoebeSkinId: me && me.char === 'phoebe' ? me.skinId : this.metaSave.equippedSkins.phoebe,
+      phrolovaSkinId: me && me.char === 'phrolova' ? me.skinId : this.metaSave.equippedSkins.phrolova,
       phoebeEmote: this.banter.phoebeEmote,
       phrolovaEmote: this.banter.phrolovaEmote,
       phoebeBanter: this.banter.phoebeBanter ? { ...this.banter.phoebeBanter } : null,
       phrolovaBanter: this.banter.phrolovaBanter ? { ...this.banter.phrolovaBanter } : null,
       concertoSplash: this.concertoSplash ? { ...this.concertoSplash } : null,
       echoToast: this.echoToast ? { ...this.echoToast } : null,
-      activeBoss: this.boss ? {
-        id: this.boss.echoId as 'sentry_construct' | 'dragon_of_dirge' | 'nightmare_hecate',
-        name: BOSS_ECHO_META[this.boss.echoId as 'sentry_construct' | 'dragon_of_dirge' | 'nightmare_hecate'].name,
-        hp: Math.max(0, Math.round(this.boss.hp)),
-        maxHp: this.boss.maxHp,
-        vibration: Math.round(this.boss.vibration),
-        maxVibration: this.boss.maxVibration,
-        staggered: this.boss.staggerTimer > 0,
-        phase: this.boss.phase,
+      activeBoss: bossRef ? {
+        id: bossRef.echoId as 'sentry_construct' | 'dragon_of_dirge' | 'nightmare_hecate',
+        name: BOSS_ECHO_META[bossRef.echoId as 'sentry_construct' | 'dragon_of_dirge' | 'nightmare_hecate'].name,
+        hp: Math.max(0, Math.round(bossRef.hp)),
+        maxHp: bossRef.maxHp,
+        vibration: Math.round(bossRef.vibration),
+        maxVibration: bossRef.maxVibration,
+        staggered: bossRef.staggerTimer > 0,
+        phase: bossRef.phase,
       } : null,
       bossBanner: this.bossBanner ? { ...this.bossBanner } : null,
       biomeBanner: this.biomeBanner ? { ...this.biomeBanner } : null,
@@ -3600,6 +4806,1880 @@ export class GameEngine {
       metaphors: Array.from(this.metaphors.entries()).map(([id, level]) => ({ id, level })),
       summary: this.summary,
       isEndless: this.isEndless,
+      coopActive: inCoop,
+      coopRole: inCoop ? this.coopRole : 'none',
+      coopRoomCode: inCoop ? this.coopNet.roomCode : undefined,
+      coopRttMs: inCoop ? this.coopNet.rttMs : undefined,
+      coopTeammate: inCoop && mate
+        ? {
+            slot: isClient ? 'P1' : 'P2',
+            char: mate.char,
+            skinId: mate.skinId,
+            hp: Math.max(0, Math.round(mate.hp)),
+            maxHp: mate.maxHp,
+            downedSec: mate.downedTimer,
+          }
+        : null,
+      coopIntermissionReady: inCoop
+        ? (isClient ? this.coopClientIntermissionReady : { p1: this.coopIntermissionP1Ready, p2: this.coopIntermissionP2Ready })
+        : undefined,
+      coopTowerVote: inCoop && this.mode === 'tower' && this.modeCtrl.towerChoosingDoor
+        ? {
+            p1: isClient ? (this.coopClientTowerVote?.p1 ?? null) : this.coopTowerVoteP1,
+            p2: isClient ? (this.coopClientTowerVote?.p2 ?? null) : this.coopTowerVoteP2,
+            p1Char: this.coopP1!.char,
+            p2Char: this.coopP2!.char,
+            timerSec: Math.max(0, isClient ? (this.coopClientTowerVote?.sec ?? 0) : this.coopTowerVoteSec),
+          }
+        : null,
+      coopTrainingDps: inCoop && this.mode === 'training'
+        ? (() => {
+            const p1D = isClient ? (this.coopClientDummyDps?.p1 ?? this.coopP1!.dps3s) : this.coopP1!.dps3s;
+            const p1T = isClient ? (this.coopClientDummyDps?.p1Tot ?? this.coopP1!.damageDealt) : this.coopP1!.damageDealt;
+            const p2D = isClient ? (this.coopClientDummyDps?.p2 ?? this.coopP2!.dps3s) : this.coopP2!.dps3s;
+            const p2T = isClient ? (this.coopClientDummyDps?.p2Tot ?? this.coopP2!.damageDealt) : this.coopP2!.damageDealt;
+            return {
+              p1Dps3s: Math.round(p1D),
+              p1Total: Math.round(p1T),
+              p2Dps3s: Math.round(p2D),
+              p2Total: Math.round(p2T),
+              teamDps3s: Math.round(p1D + p2D),
+              teamTotal: Math.round(p1T + p2T),
+            };
+          })()
+        : null,
+      coopLevelUp: inCoop
+        ? (isClient
+            ? this.coopClientLevelUp
+            : this.coopLevelUpActive
+              ? {
+                  level: this.level,
+                  choices: this.upgradeChoices,
+                  myPicked: this.coopLevelUpP1Done,
+                  matePicked: this.coopLevelUpP2Done,
+                  timerSec: Math.max(0, this.coopLevelUpSec),
+                }
+              : null)
+        : null,
+      coopDownedSelf: inCoop && me && me.downedTimer > 0
+        ? { timerSec: me.downedTimer, maxSec: 15, rescueProgress: me.rescueProgress }
+        : null,
+      coopDownedMate: inCoop && me && mate && mate.downedTimer > 0
+        ? {
+            slot: isClient ? 'P1' : 'P2',
+            timerSec: mate.downedTimer,
+            maxSec: 15,
+            rescueProgress: mate.rescueProgress,
+            canRescueNow: me.downedTimer <= 0 && Math.hypot(me.entity.x - mate.entity.x, me.entity.y - mate.entity.y) <= 130,
+          }
+        : null,
+      coopOverloadBanner: inCoop
+        ? (() => {
+            const init = isClient ? this.coopClientOverloadPrompt?.initiator ?? null : this.coopOverloadInitiator;
+            const sec = isClient ? this.coopClientOverloadPrompt?.sec ?? 0 : this.coopOverloadWindowSec;
+            if (!init || sec <= 0) return null;
+            const mySlot: 'p1' | 'p2' = isClient ? 'p2' : 'p1';
+            return {
+              initiatorSlot: init === 'p1' ? 'P1' : 'P2',
+              timerSec: sec,
+              isInitiator: init === mySlot,
+            };
+          })()
+        : null,
+      coopDualChargeP1: inCoop ? Math.round(this.coopP1!.dualCharge) : undefined,
+      coopDualChargeP2: inCoop ? Math.round(this.coopP2!.dualCharge) : undefined,
     });
+  }
+
+  // =========================================================================
+  // v3.2 Milestone 3 & 4: Host-Authoritative 25Hz Co-op Simulation & 60fps Client
+  // =========================================================================
+
+  private displayCoopEmote(slot: 'p1' | 'p2', char: CharacterId, idx: EmoteIndex): void {
+    this.overheadBubbles = this.overheadBubbles.filter((b) => b.coopSlot !== slot);
+    this.overheadBubbles.push({ character: char, emote: idx, life: 2.4, maxLife: 2.4, coopSlot: slot });
+    const emMeta = EMOTE_CATALOG.find((e) => e.char === char && e.index === idx);
+    this.banter.setEmote(char, idx, emMeta?.quote ?? '', 2.4, 0.7);
+    this.audio.playEmote(char, idx);
+  }
+
+  private handleCoopPacket(pkt: CoopPacket): void {
+    if (pkt.t === 'INPUT') {
+      if (this.coopActive && this.coopRole === 'host') {
+        this.coopSync.receiveClientInput(pkt.data);
+      }
+      return;
+    }
+    if (pkt.t === 'SNAP') {
+      if (this.coopActive && this.coopRole === 'client' && this.coopP1 && this.coopP2) {
+        this.applyClientWorldSnapshot(pkt.data);
+      }
+      return;
+    }
+    if (pkt.t === 'VFX') {
+      if (this.coopActive && this.coopRole === 'client') {
+        this.replayCoopVfxOnClient(pkt.data);
+      }
+      return;
+    }
+    if (pkt.t === 'EMOTE_EVENT') {
+      if (this.coopActive) {
+        this.displayCoopEmote(pkt.slot, pkt.char, pkt.emote);
+      }
+      return;
+    }
+    if (pkt.t === 'REST_READY') {
+      if (this.coopActive && this.coopRole === 'host' && this.intermissionActive) {
+        this.coopIntermissionP2Ready = pkt.ready;
+        if (this.coopIntermissionP1Ready && this.coopIntermissionP2Ready) {
+          this.skipIntermission();
+        } else {
+          this.emitHud();
+        }
+      }
+      return;
+    }
+    if (pkt.t === 'TOWER_VOTE') {
+      if (this.coopActive && this.coopRole === 'host' && this.mode === 'tower' && this.modeCtrl.towerChoosingDoor) {
+        this.coopTowerVoteP2 = pkt.door;
+        if (this.coopTowerVoteP1 === pkt.door) {
+          this.resolveCoopTowerDoorVote();
+        } else {
+          this.emitHud();
+        }
+      }
+      return;
+    }
+    if (pkt.t === 'LEVELUP_START') {
+      if (this.coopActive && this.coopRole === 'client') {
+        this.audio.playLevelUp();
+        this.coopClientLevelUp = {
+          level: pkt.level,
+          choices: pkt.choices,
+          myPicked: false,
+          matePicked: false,
+          timerSec: pkt.sec,
+        };
+        this.emitHud();
+      }
+      return;
+    }
+    if (pkt.t === 'LEVELUP_PICK') {
+      if (this.coopActive && this.coopRole === 'host' && this.coopLevelUpActive && !this.coopLevelUpP2Done) {
+        this.metaphors.set(pkt.id, (this.metaphors.get(pkt.id) ?? 0) + 1);
+        this.coopP2?.metaphors.set(pkt.id, (this.coopP2.metaphors.get(pkt.id) ?? 0) + 1);
+        this.coopLevelUpP2Done = true;
+        if (this.coopLevelUpP1Done && this.coopLevelUpP2Done) {
+          this.finishCoopLevelUp();
+        } else {
+          this.coopNet.send({ t: 'SNAP', data: this.buildCoopWorldSnapshot() });
+          this.emitHud();
+        }
+      }
+      return;
+    }
+    if (pkt.t === 'MATCH_END') {
+      if (this.coopActive && this.coopRole === 'client') {
+        this.finishCoopClientRun(pkt);
+      }
+      return;
+    }
+    this.coopObservers.onLobbyPacket?.(pkt);
+  }
+
+  private getLivingCoopActors(): CoopCombatantState[] {
+    const out: CoopCombatantState[] = [];
+    if (this.coopP1 && this.coopP1.downedTimer <= 0 && this.coopP1.hp > 0) out.push(this.coopP1);
+    if (this.coopP2 && this.coopP2.downedTimer <= 0 && this.coopP2.hp > 0) out.push(this.coopP2);
+    if (out.length === 0 && this.coopP1) out.push(this.coopP1);
+    return out;
+  }
+
+  private getNearestCoopTarget(x: number, y: number, preferAlternate = false): CoopCombatantState {
+    const living = this.getLivingCoopActors();
+    if (living.length <= 1) return living[0] ?? this.coopP1!;
+    let d1 = Math.hypot(living[0].entity.x - x, living[0].entity.y - y);
+    let d2 = Math.hypot(living[1].entity.x - x, living[1].entity.y - y);
+    // Smart aggro alternation for Elites & Lv.120 Red-Name mobs every 4.5s!
+    if (preferAlternate) {
+      if (Math.floor(this.timeSec / 4.5) % 2 === 0) d1 -= 240;
+      else d2 -= 240;
+    }
+    return d1 <= d2 ? living[0] : living[1];
+  }
+
+  private emitCoopVfx(ev: CoopVfxEvent): void {
+    this.coopNet.send({ t: 'VFX', data: ev });
+    const isTeammateOnHost = ev.actor === 'p2';
+    this.coopSync.replayVfxEvent(
+      ev,
+      isTeammateOnHost,
+      this.settings.teammateVfxOpacity,
+      this.vfx,
+      this.particles,
+      this.camera,
+      this.audio,
+      this.shockwaves,
+      this.settings.screenShake,
+      this.settings.showDamageNumbers,
+      (slot, idx) => {
+        const actor = slot === 'p1' ? this.coopP1 : this.coopP2;
+        if (actor) {
+          this.overheadBubbles = this.overheadBubbles.filter((b) => b.coopSlot !== slot);
+          this.overheadBubbles.push({ character: actor.char, emote: idx, life: 2.2, maxLife: 2.2, coopSlot: slot });
+          this.audio.playEmote(actor.char, idx);
+        }
+      },
+      (text, color) => this.pushJudgment(text, color)
+    );
+  }
+
+  private replayCoopVfxOnClient(ev: CoopVfxEvent): void {
+    const isTeammateOnClient = ev.actor === 'p1';
+    this.coopSync.replayVfxEvent(
+      ev,
+      isTeammateOnClient,
+      this.settings.teammateVfxOpacity,
+      this.vfx,
+      this.particles,
+      this.camera,
+      this.audio,
+      this.shockwaves,
+      this.settings.screenShake,
+      this.settings.showDamageNumbers,
+      (slot, idx) => {
+        const actor = slot === 'p1' ? this.coopP1 : this.coopP2;
+        if (actor) {
+          this.overheadBubbles = this.overheadBubbles.filter((b) => b.coopSlot !== slot);
+          this.overheadBubbles.push({ character: actor.char, emote: idx, life: 2.2, maxLife: 2.2, coopSlot: slot });
+          this.audio.playEmote(actor.char, idx);
+        }
+      },
+      (text, color) => this.pushJudgment(text, color)
+    );
+  }
+
+  private damageCoopActor(actor: CoopCombatantState, raw: number): void {
+    if (actor.downedTimer > 0 || actor.hp <= 0 || actor.entity.invulnTimer > 0) return;
+    if (actor.char === 'phoebe' && actor.shieldTimer > 0) {
+      actor.prayer = Math.min(100, actor.prayer + 18);
+      actor.entity.invulnTimer = 0.35;
+      this.audio.playMirrorRing();
+      this.emitCoopVfx({ actor: actor.slot, kind: 'feathers', x: actor.entity.x, y: actor.entity.y - 22, color: '#fde047' });
+      return;
+    }
+    if (this.mode === 'training' && this.modeCtrl.trainingFlags.infiniteHp) return;
+    if (this.mode === 'tutorial') return;
+
+    const dmg = Math.max(4, Math.round(raw));
+    actor.hp = Math.max(0, actor.hp - dmg);
+    actor.entity.invulnTimer = 0.72;
+    actor.entity.hitFlash = 0.25;
+    if (actor.slot === 'p1') {
+      this.combo = 0;
+      this.style.penalizeHit();
+      if (this.settings.screenShake) this.camera.addShake(8);
+    }
+    this.audio.playPlayerHurt();
+    this.emitCoopVfx({
+      actor: 'sys',
+      kind: 'dmg_num',
+      x: Math.round(actor.entity.x),
+      y: Math.round(actor.entity.y - 64),
+      text: `-${dmg}`,
+      crit: true,
+      color: '#ff6b81',
+    });
+
+    if (actor.hp <= 0) {
+      // Enter 15s Downed State (slow crawl + crying/soul-out emote + teammate hold-F rescue!)
+      actor.downedTimer = 15.0;
+      actor.rescueProgress = 0;
+      actor.downedEmoteTick = 0;
+      actor.gliding = false;
+      actor.grappleState = null;
+      this.coopNet.send({ t: 'EMOTE_EVENT', slot: actor.slot, char: actor.char, emote: 5 });
+      this.displayCoopEmote(actor.slot, actor.char, 5);
+
+      const p1Down = !this.coopP1 || this.coopP1.downedTimer > 0 || this.coopP1.hp <= 0;
+      const p2Down = !this.coopP2 || this.coopP2.downedTimer > 0 || this.coopP2.hp <= 0;
+      if (p1Down && p2Down) {
+        this.finishRun(false);
+      } else {
+        const msg = `⚠ ${actor.slot.toUpperCase()} 濒死倒地（15s）！快靠近长按 [F] 救援！`;
+        this.pushJudgment(msg, '#ef4444');
+        this.coopNet.send({ t: 'VFX', data: { actor: 'sys', kind: 'judgment', x: 0, y: 0, text: msg, color: '#ef4444' } });
+      }
+    }
+  }
+
+  private stepCoopHost(dt: number, localInput: InputSnapshot): void {
+    const p1 = this.coopP1;
+    const p2 = this.coopP2;
+    if (!p1 || !p2) return;
+
+    // Handle local PC 1~6 / F1~F6 instant EMOTE_EVENT banter!
+    const localEmote = localInput.emotePressed ?? (!this.coopLevelUpActive ? localInput.coopDigitEmote : null);
+    if (localEmote !== null) {
+      this.coopNet.send({ t: 'EMOTE_EVENT', slot: 'p1', char: p1.char, emote: localEmote });
+      this.displayCoopEmote('p1', p1.char, localEmote);
+    }
+
+    // 1. Synchronized Level-Up 3-Choice Pause (both pick or 20s timeout auto-picks Choice [0]!)
+    if (this.coopLevelUpActive) {
+      this.coopLevelUpSec -= dt;
+      if (this.coopLevelUpSec <= 0) {
+        if (!this.coopLevelUpP1Done && this.upgradeChoices[0]) {
+          const id = this.upgradeChoices[0].id;
+          this.metaphors.set(id, (this.metaphors.get(id) ?? 0) + 1);
+          p1.metaphors.set(id, (p1.metaphors.get(id) ?? 0) + 1);
+          this.coopLevelUpP1Done = true;
+        }
+        if (!this.coopLevelUpP2Done && this.coopLevelUpP2Choices[0]) {
+          const id = this.coopLevelUpP2Choices[0].id;
+          this.metaphors.set(id, (this.metaphors.get(id) ?? 0) + 1);
+          p2.metaphors.set(id, (p2.metaphors.get(id) ?? 0) + 1);
+          this.coopLevelUpP2Done = true;
+        }
+        this.finishCoopLevelUp();
+        return;
+      }
+      if (this.coopSync.shouldBroadcastSnapshot(dt)) {
+        this.coopNet.send({ t: 'SNAP', data: this.buildCoopWorldSnapshot() });
+      }
+      this.hudEmitTimer += dt;
+      if (this.hudEmitTimer >= 0.08) { this.hudEmitTimer = 0; this.emitHud(); }
+      return;
+    }
+
+    // 2. Mode 1 Safe 30s Intermission Rest Station (waits for BOTH P1 & P2 Ready OR 30s countdown!)
+    if (this.intermissionActive) {
+      this.intermissionSec -= dt;
+      this.vfx.update(dt, false);
+      this.camera.update(dt, false);
+      this.particles.update(dt, WORLD_W, WORLD_H, this.timeSec);
+      this.coopSync.consumeHostP2Input();
+      if ((this.coopIntermissionP1Ready && this.coopIntermissionP2Ready) || this.intermissionSec <= 0) {
+        this.skipIntermission();
+      }
+      if (this.coopSync.shouldBroadcastSnapshot(dt)) {
+        this.coopNet.send({ t: 'SNAP', data: this.buildCoopWorldSnapshot() });
+      }
+      this.hudEmitTimer += dt;
+      if (this.hudEmitTimer >= 0.06) { this.hudEmitTimer = 0; this.emitHud(); }
+      return;
+    }
+
+    this.vfx.update(dt, this.hecatePhantom !== null);
+    if (this.camera.update(dt, this.settings.screenShake)) {
+      return;
+    }
+
+    const enemyDt = this.timeFreezeTimer > 0 ? dt * 0.15 : this.liberationSlowTimer > 0 ? dt * 0.12 : dt;
+    if (this.timeFreezeTimer > 0) this.timeFreezeTimer = Math.max(0, this.timeFreezeTimer - dt);
+    if (this.liberationSlowTimer > 0) this.liberationSlowTimer = Math.max(0, this.liberationSlowTimer - dt);
+
+    // 2-Second Synchronized G Overload Window: auto-fires normal Dual Ult on expiry so it never stalls!
+    if (this.coopOverloadWindowSec > 0) {
+      this.coopOverloadWindowSec = Math.max(0, this.coopOverloadWindowSec - dt);
+      if (this.coopOverloadWindowSec <= 0 && this.coopOverloadInitiator !== null) {
+        this.coopOverloadInitiator = null;
+        this.executeCoopDualUltimate(false);
+      }
+    }
+
+    this.timeSec += dt;
+    if (this.lastJudgment && (this.lastJudgment.ttl -= dt) <= 0) this.lastJudgment = null;
+    if (this.bossBanner && (this.bossBanner.ttl -= dt) <= 0) this.bossBanner = null;
+    if (this.biomeBanner && (this.biomeBanner.ttl -= dt) <= 0) this.biomeBanner = null;
+    if (this.concertoSplash && (this.concertoSplash.ttl -= dt) <= 0) this.concertoSplash = null;
+    if (this.echoToast && (this.echoToast.ttl -= dt) <= 0) this.echoToast = null;
+
+    this.dpsSampleTimer += dt;
+    if (this.dpsSampleTimer >= 1.0) {
+      this.dpsSampleTimer -= 1.0;
+      const curDps = Math.round(this.dpsBucketDmg);
+      this.peakDps = Math.max(this.peakDps, curDps);
+      this.dpsSamples.push({ t: Math.round(this.timeSec), dps: curDps, marker: this.pendingDpsMarker });
+      if (this.dpsSamples.length > 360) this.dpsSamples.shift();
+      this.dpsBucketDmg = 0;
+      this.pendingDpsMarker = undefined;
+    }
+
+    this.style.update(dt);
+    this.audio.setIntensity(this.hecatePhantom ? 'overdrive' : this.boss || this.biomeStage === 3 ? 'boss' : 'calm');
+
+    // Rebuild spatial hash BEFORE combat actions
+    this.enemyHash.clear();
+    for (const e of this.enemies) this.enemyHash.insert(e);
+    if (this.boss) this.enemyHash.insert(this.boss);
+
+    // 1. Resolve Host P1 aim & step P1
+    if (Math.hypot(localInput.moveX, localInput.moveY) > 0.15) {
+      const ml = Math.hypot(localInput.moveX, localInput.moveY);
+      this.lastMoveDirX = localInput.moveX / ml;
+      this.lastMoveDirY = localInput.moveY / ml;
+    }
+    this.lockedTarget = this.resolveSmartSoftLock(p1.entity);
+    let p1AimX = localInput.mouseScreenX + this.camX;
+    let p1AimY = localInput.mouseScreenY + this.camY;
+    if (this.touchMode) {
+      if (this.lockedTarget) {
+        p1AimX = this.lockedTarget.x;
+        p1AimY = this.lockedTarget.y;
+      } else {
+        p1AimX = p1.entity.x + this.lastMoveDirX * 260;
+        p1AimY = p1.entity.y + this.lastMoveDirY * 260;
+      }
+    }
+    const p1AimAngle = Math.atan2(p1AimY - p1.entity.y, p1AimX - p1.entity.x);
+    this.input.setVirtualAimAngle(p1AimAngle);
+    const p1Bits = localInput.frame.buttonsBitmask;
+    this.stepCoopCombatant(
+      p1,
+      dt,
+      localInput.moveX,
+      localInput.moveY,
+      p1AimAngle,
+      p1AimX,
+      p1AimY,
+      p1Bits & (INPUT_BIT.ATTACK | INPUT_BIT.GLIDE | INPUT_BIT.RESCUE_HOLD),
+      p1Bits,
+      null
+    );
+
+    // 2. Consume Guest P2 latched network input & step P2
+    const p2In = this.coopSync.consumeHostP2Input();
+    this.stepCoopCombatant(
+      p2,
+      dt,
+      p2In.moveX,
+      p2In.moveY,
+      p2In.aimAngle,
+      p2In.aimWorldX,
+      p2In.aimWorldY,
+      p2In.continuousBits,
+      p2In.edgeBits,
+      p2In.emote
+    );
+
+    // 3. 15s Downed Bleedout & 2.5s Hold-F Rescue System!
+    const stepDownedAndRescue = (downed: CoopCombatantState, rescuer: CoopCombatantState, rescuerHoldingF: boolean) => {
+      if (downed.downedTimer <= 0) return;
+      downed.downedEmoteTick += dt;
+      if (downed.downedEmoteTick >= 3.2) {
+        downed.downedEmoteTick = 0;
+        this.coopNet.send({ t: 'EMOTE_EVENT', slot: downed.slot, char: downed.char, emote: 5 });
+        this.displayCoopEmote(downed.slot, downed.char, 5);
+      }
+      const dist = Math.hypot(downed.entity.x - rescuer.entity.x, downed.entity.y - rescuer.entity.y);
+      const canRescue = rescuer.downedTimer <= 0 && dist <= 130 && rescuerHoldingF;
+      if (canRescue) {
+        downed.rescueProgress = clamp(downed.rescueProgress + dt / 2.5, 0, 1);
+        if (downed.rescueProgress >= 1) {
+          downed.downedTimer = 0;
+          downed.rescueProgress = 0;
+          downed.hp = Math.round(downed.maxHp * 0.5);
+          downed.entity.invulnTimer = 2.0;
+          rescuer.rescues++;
+          this.audio.playTutorialChime();
+          this.emitCoopVfx({ actor: downed.slot, kind: 'shockwave', x: downed.entity.x, y: downed.entity.y, radius: 195, color: '#4ade80', width: 10 });
+          const msg = `✨ ${rescuer.slot.toUpperCase()} 成功救起 ${downed.slot.toUpperCase()}！恢复 50% HP + 2秒无敌！`;
+          this.pushJudgment(msg, '#4ade80');
+          this.coopNet.send({ t: 'VFX', data: { actor: 'sys', kind: 'judgment', x: 0, y: 0, text: msg, color: '#4ade80' } });
+          return;
+        }
+      } else {
+        downed.rescueProgress = Math.max(0, downed.rescueProgress - dt * 0.45);
+        downed.downedTimer -= dt;
+        if (downed.downedTimer <= 0) {
+          this.finishRun(false);
+        }
+      }
+    };
+    stepDownedAndRescue(p1, p2, (p2In.continuousBits & INPUT_BIT.RESCUE_HOLD) !== 0);
+    if (this.phase !== 'playing') return;
+    stepDownedAndRescue(p2, p1, localInput.rescueHeld);
+    if (this.phase !== 'playing') return;
+
+    // Prune 3s rolling DPS logs for both players!
+    const cutoff3s = this.timeSec - 3;
+    for (const a of [p1, p2]) {
+      while (a.dpsLog.length > 0 && a.dpsLog[0].t < cutoff3s) a.dpsLog.shift();
+      a.dps3s = a.dpsLog.reduce((acc, item) => acc + item.dmg, 0) / 3;
+      a.peakDps = Math.max(a.peakDps, a.dps3s);
+    }
+
+    // Shared dualUltCharge HUD readiness = min(p1.dualCharge, p2.dualCharge) so G pulses when BOTH are full!
+    this.dualUltCharge = Math.min(p1.dualCharge, p2.dualCharge);
+
+    // Training mode flags in Co-op
+    if (this.mode === 'training') {
+      const f = this.modeCtrl.trainingFlags;
+      if (f.infiniteHp) { p1.hp = p1.maxHp; p2.hp = p2.maxHp; p1.downedTimer = 0; p2.downedTimer = 0; }
+      if (f.infiniteEnergy) {
+        for (const a of [p1, p2]) {
+          a.prayer = 100; a.fervor = 120; a.libCd = 0; a.tuned = true; a.shieldCd = 0; a.waltzCd = 0;
+          a.dualCharge = 100;
+          while (a.notes.length < 6) a.notes.push(a.notes.length % 2 === 0 ? 'string' : 'vocal');
+        }
+        this.dualUltCharge = 100;
+      }
+      if (f.fullConcerto) { p1.dualCharge = 100; p2.dualCharge = 100; this.dualUltCharge = 100; this.concerto = 100; }
+      if (f.zeroEchoCd) { p1.echoCd = 0; p2.echoCd = 0; }
+      while (this.dummyDmgLog.length > 0 && this.dummyDmgLog[0].t < cutoff3s) this.dummyDmgLog.shift();
+    }
+
+    // Crisis modifier: bleed DoT in 2P Hologram Rush
+    if (this.mode === 'hologram_rush' && this.modeCtrl.hasCrisis('bleed_dot')) {
+      this.bleedTickCd -= dt;
+      if (this.bleedTickCd <= 0) {
+        this.bleedTickCd = 1.0;
+        if (p1.downedTimer <= 0) p1.hp = Math.max(1, p1.hp - 2);
+        if (p2.downedTimer <= 0) p2.hp = Math.max(1, p2.hp - 2);
+      }
+    }
+
+    // Independent Host Camera centered strictly on P1!
+    this.camX += (clamp(p1.entity.x - this.viewW / 2, 0, Math.max(0, WORLD_W - this.viewW)) - this.camX) * Math.min(1, dt * 6.8);
+    this.camY += (clamp(p1.entity.y - this.viewH / 2, 0, Math.max(0, WORLD_H - this.viewH)) - this.camY) * Math.min(1, dt * 6.8);
+
+    const bp = this.audio.getBeatPhase();
+    p1.lastAnim = p1.anim.update(dt, p1.entity.vx, p1.entity.vy, bp, p1.entity.dodgeTimer > 0);
+    p2.lastAnim = p2.anim.update(dt, p2.entity.vx, p2.entity.vy, bp, p2.entity.dodgeTimer > 0);
+
+    // Persistent zones & summons
+    this.updateMirrorRing(dt);
+    this.updateHecatePhantom(dt);
+    this.updateLilyNodes(dt);
+
+    // Mode wave orchestration
+    const anchorActor = p1.downedTimer <= 0 ? p1 : p2;
+    if (this.mode === 'hologram_rush') {
+      if (this.modeCtrl.bossRushInterlude > 0) {
+        this.modeCtrl.bossRushInterlude -= dt;
+        if (this.modeCtrl.bossRushInterlude <= 0) {
+          this.spawnBossRushWave(this.modeCtrl.bossRushStage + 1);
+          if (this.boss) this.scaleCoopEnemyHp(this.boss);
+        }
+      }
+      if (this.modeCtrl.hasCrisis('prism_jammer')) {
+        this.modeCtrl.prismJammerTimer -= dt;
+        if (this.modeCtrl.prismJammerTimer <= 0) {
+          this.modeCtrl.prismJammerTimer = 25;
+          const pr = this.director.createEchoEnemy('prism', anchorActor.entity.x + 260, anchorActor.entity.y + 120, this.timeSec, 'hologram', this.rng);
+          this.scaleCoopEnemyHp(pr);
+          this.enemies.push(pr);
+        }
+      }
+    } else if (this.mode === 'tower') {
+      if (this.modeCtrl.towerChoosingDoor) {
+        this.coopTowerVoteSec -= dt;
+        if (this.coopTowerVoteSec <= 0) {
+          this.resolveCoopTowerDoorVote();
+        }
+      } else {
+        this.modeCtrl.towerFloorTimeSec += dt;
+        if (this.enemies.length === 0 && !this.boss) {
+          const ft = this.modeCtrl.towerFloorTimeSec;
+          const earned = ft <= 28 ? 3 : ft <= 48 ? 2 : 1;
+          this.modeCtrl.towerTotalStars += earned;
+          this.modeCtrl.towerChoosingDoor = true;
+          this.coopTowerVoteP1 = null;
+          this.coopTowerVoteP2 = null;
+          this.coopTowerVoteSec = 10.0;
+          this.audio.playLevelUp();
+          const msg = `第 ${this.modeCtrl.towerFloor} 层清空 (+${earned}★)！双人投票选门 (10s)！`;
+          this.pushJudgment(msg, '#fde047');
+          this.coopNet.send({ t: 'VFX', data: { actor: 'sys', kind: 'judgment', x: 0, y: 0, text: msg, color: '#fde047' } });
+        }
+      }
+    } else if (this.mode !== 'training' && this.mode !== 'tutorial') {
+      const ev = this.director.update(
+        enemyDt,
+        this.timeSec,
+        this.biomeStage,
+        this.difficulty,
+        this.enemies.length,
+        this.boss !== null,
+        this.isEndless,
+        anchorActor.entity.x,
+        anchorActor.entity.y,
+        1 + this.getMetaphorLv('shiny_luck'),
+        this.rng
+      );
+      if (ev.enemies.length > 0) {
+        for (const e of ev.enemies) this.scaleCoopEnemyHp(e);
+        this.enemies.push(...ev.enemies);
+      }
+      if (ev.boss) {
+        this.scaleCoopEnemyHp(ev.boss);
+        this.boss = ev.boss;
+        const bossActId = mapBossEchoToActionId(ev.boss.echoId);
+        if (bossActId) void this.actionSprites.preloadBoss(bossActId);
+        const meta = BOSS_ECHO_META[ev.boss.echoId as 'sentry_construct' | 'dragon_of_dirge' | 'nightmare_hecate'];
+        this.bossBanner = { bossId: ev.boss.echoId as 'sentry_construct' | 'dragon_of_dirge' | 'nightmare_hecate', name: meta.name, subtitle: meta.subtitle, ttl: 4.5, maxTtl: 4.5 };
+        if (ev.boss.echoId === 'nightmare_hecate') {
+          this.arenaRingActive = true;
+          this.arenaRingRadius = 1140;
+        }
+      }
+    }
+
+    this.updateStageHazards(enemyDt, anchorActor.entity);
+    this.updateGroundZones(enemyDt, anchorActor.entity);
+    this.updateProjectiles(dt, enemyDt, anchorActor.entity);
+    this.updateEnemies(enemyDt, anchorActor.entity);
+    this.updatePickups(dt, anchorActor.entity);
+    this.updateEffects(dt);
+    this.banter.update(dt, p1.hp / Math.max(1, p1.maxHp));
+    this.particles.update(dt, WORLD_W, WORLD_H, this.timeSec);
+
+    // Sync Host aggregate HP field for HUD compatibility
+    this.hp = p1.hp;
+    this.maxHp = p1.maxHp;
+
+    // 25Hz Authoritative Snapshot Broadcast (every 40ms, strictly ZERO particles!)
+    if (this.coopSync.shouldBroadcastSnapshot(dt)) {
+      this.coopNet.send({ t: 'SNAP', data: this.buildCoopWorldSnapshot() });
+    }
+
+    this.hudEmitTimer += dt;
+    if (this.hudEmitTimer >= 0.05) {
+      this.hudEmitTimer = 0;
+      this.emitHud();
+    }
+  }
+
+  private stepCoopCombatant(
+    actor: CoopCombatantState,
+    dt: number,
+    moveX: number,
+    moveY: number,
+    aimAngle: number,
+    aimX: number,
+    aimY: number,
+    continuousBits: number,
+    edgeBits: number,
+    emote: EmoteIndex | null
+  ): void {
+    const hero = actor.entity;
+    if (emote !== null) {
+      this.coopNet.send({ t: 'EMOTE_EVENT', slot: actor.slot, char: actor.char, emote });
+      this.displayCoopEmote(actor.slot, actor.char, emote);
+    }
+    if (actor.downedTimer > 0 || actor.hp <= 0) {
+      // Downed 15s crawl state: very slow movement (28% speed), no skills/attacks!
+      const crawlSpd = 278 * 0.28;
+      hero.vx += (moveX * crawlSpd - hero.vx) * Math.min(1, dt * 10);
+      hero.vy += (moveY * crawlSpd - hero.vy) * Math.min(1, dt * 10);
+      hero.x = clamp(hero.x + hero.vx * dt, WORLD_W / 2 - this.arenaHalfW, WORLD_W / 2 + this.arenaHalfW);
+      hero.y = clamp(hero.y + hero.vy * dt, WORLD_H / 2 - this.arenaHalfH, WORLD_H / 2 + this.arenaHalfH);
+      this.resolvePillarCollisions(hero);
+      actor.gliding = false;
+      actor.pose = 'idle';
+      return;
+    }
+
+    // Cooldowns & passive circuit regen
+    const stats = this.getEchoStats();
+    const oceanBoost = actor.weaponId === 'oceans_gift' ? 1.35 : 1;
+    actor.prayer = clamp(actor.prayer + dt * 7.0 * stats.energyRegen * oceanBoost, 0, 100);
+    actor.skillCd = Math.max(0, actor.skillCd - dt);
+    actor.libCd = Math.max(0, actor.libCd - dt);
+    actor.echoCd = Math.max(0, actor.echoCd - dt);
+    actor.attackCd = Math.max(0, actor.attackCd - dt);
+    actor.grappleCd = Math.max(0, actor.grappleCd - dt);
+    actor.shieldCd = Math.max(0, actor.shieldCd - dt);
+    actor.waltzCd = Math.max(0, actor.waltzCd - dt);
+    if (actor.dodgeCounterTimer > 0) actor.dodgeCounterTimer = Math.max(0, actor.dodgeCounterTimer - dt);
+    if (actor.weaponSwing > 0) actor.weaponSwing = Math.max(0, actor.weaponSwing - dt * 3.8);
+    if (actor.poseTimer > 0) {
+      actor.poseTimer -= dt;
+      if (actor.poseTimer <= 0) actor.pose = 'idle';
+    }
+    if (actor.shieldTimer > 0) {
+      actor.shieldTimer -= dt;
+      if (actor.shieldTimer <= 0) this.detonateCoopPhoebeShield(actor);
+    }
+
+    actor.aimAngle = aimAngle;
+
+    // Grapple (`T`) start & flight
+    if ((edgeBits & INPUT_BIT.GRAPPLE) !== 0 && !actor.grappleState && actor.grappleCd <= 0) {
+      const gt = this.getSmartGrappleTarget(hero, aimX, aimY);
+      if (gt) {
+        actor.grappleState = { startX: hero.x, startY: hero.y, targetX: gt.x, targetY: gt.y, isBossPlunge: gt.isBossPlunge, speed: 1480 };
+        actor.grappleCd = 2.0;
+        hero.invulnTimer = Math.max(hero.invulnTimer, 0.55);
+        this.audio.playDash();
+      }
+    }
+
+    if (actor.grappleState) {
+      actor.gliding = false;
+      const gs = actor.grappleState;
+      hero.invulnTimer = Math.max(hero.invulnTimer, 0.25);
+      const dx = gs.targetX - hero.x;
+      const dy = gs.targetY - hero.y;
+      const dist = Math.hypot(dx, dy);
+      const step = gs.speed * dt;
+      hero.afterimages.push({ x: hero.x, y: hero.y, life: 0.65, flipX: dx < 0, view: 'side' });
+      if (dist <= step + 18) {
+        hero.x = gs.targetX;
+        hero.y = gs.targetY;
+        actor.grappleState = null;
+        if (gs.isBossPlunge) {
+          if (actor.char === 'phoebe') {
+            this.castCoopSwordRain(actor, hero.x, hero.y);
+          } else {
+            this.emitCoopVfx({ actor: actor.slot, kind: 'shockwave', x: hero.x, y: hero.y, radius: 280, color: '#fde047', width: 12 });
+            this.emitCoopVfx({ actor: actor.slot, kind: 'decal', x: hero.x, y: hero.y, radius: 120, color: '#ff2a55', decalKind: 'boss_crater' });
+            for (const e of this.enemyHash.queryCircle(hero.x, hero.y, 280, this.queryBuf)) {
+              this.dealCoopDamage(actor, e, 520, 'havoc', 140);
+            }
+          }
+        }
+      } else {
+        hero.x += (dx / dist) * step;
+        hero.y += (dy / dist) * step;
+      }
+    } else {
+      // Standard movement, Shift Dodge & Phoebe Broom-Staff Glide
+      if (hero.invulnTimer > 0) hero.invulnTimer -= dt;
+      if (hero.hitFlash > 0) hero.hitFlash -= dt;
+      if (hero.dodgeCooldown > 0) hero.dodgeCooldown -= dt;
+      for (let i = hero.afterimages.length - 1; i >= 0; i--) {
+        hero.afterimages[i].life -= dt * 3.5;
+        if (hero.afterimages[i].life <= 0) hero.afterimages.splice(i, 1);
+      }
+      const onPad = this.picnicPads.some((p) => Math.abs(hero.x - p.x) < p.w * 0.5 && Math.abs(hero.y - p.y) < p.h * 0.5);
+      const spd = 278 * (1 + this.metaSave.upgrades.moveSpeed * 0.05) * (onPad ? 1.25 : 1);
+      const canGlide = actor.char === 'phoebe' && (continuousBits & INPUT_BIT.GLIDE) !== 0 && actor.stamina > 2;
+      actor.gliding = canGlide;
+      if (canGlide) actor.stamina = Math.max(0, actor.stamina - dt * 30);
+      else actor.stamina = Math.min(100, actor.stamina + dt * 26);
+
+      if ((edgeBits & INPUT_BIT.DODGE) !== 0 && hero.dodgeCooldown <= 0) {
+        hero.dodgeTimer = 0.2;
+        hero.dodgeCooldown = 0.65;
+        hero.invulnTimer = Math.max(hero.invulnTimer, 0.28);
+        hero.dodgeDirX = moveX !== 0 || moveY !== 0 ? moveX : 1;
+        hero.dodgeDirY = moveX !== 0 || moveY !== 0 ? moveY : 0;
+        this.audio.playDash();
+        const threatNear =
+          this.projectiles.some((p) => p.owner === 'enemy' && Math.hypot(p.x - hero.x, p.y - hero.y) < 92) ||
+          this.allLivingTargets().some((e) => e.parryWindowTimer > 0 && Math.hypot(e.x - hero.x, e.y - hero.y) < 185);
+        if (threatNear) {
+          this.perfectDodges++;
+          actor.perfectDodges++;
+          actor.dualCharge = clamp(actor.dualCharge + 18, 0, 100);
+          actor.dodgeCounterTimer = 1.5;
+          if (actor.char === 'phrolova') {
+            actor.reincarnation = true;
+            this.setCoopPose(actor, 'dodge', 0.42);
+          }
+          this.emitCoopVfx({ actor: actor.slot, kind: 'shockwave', x: hero.x, y: hero.y, radius: 185, color: '#7dd3fc', width: 8 });
+          this.emitCoopVfx({ actor: actor.slot, kind: 'judgment', x: hero.x, y: hero.y, text: '极限闪避! 反击就绪!', color: '#7dd3fc' });
+        }
+      }
+
+      if (hero.dodgeTimer > 0) {
+        hero.dodgeTimer -= dt;
+        hero.vx = hero.dodgeDirX * spd * 2.5;
+        hero.vy = hero.dodgeDirY * spd * 2.5;
+        hero.afterimages.push({ x: hero.x, y: hero.y, life: 0.72, flipX: hero.dodgeDirX < 0, view: 'side' });
+      } else if (actor.gliding) {
+        const gx = moveX !== 0 || moveY !== 0 ? moveX : hero.dodgeDirX;
+        const gy = moveX !== 0 || moveY !== 0 ? moveY : hero.dodgeDirY;
+        hero.vx += (gx * spd * 1.65 - hero.vx) * Math.min(1, dt * 11);
+        hero.vy += (gy * spd * 1.65 - hero.vy) * Math.min(1, dt * 11);
+      } else {
+        hero.vx += (moveX * spd - hero.vx) * Math.min(1, dt * 14);
+        hero.vy += (moveY * spd - hero.vy) * Math.min(1, dt * 14);
+      }
+      hero.x = clamp(hero.x + hero.vx * dt, WORLD_W / 2 - this.arenaHalfW, WORLD_W / 2 + this.arenaHalfW);
+      hero.y = clamp(hero.y + hero.vy * dt, WORLD_H / 2 - this.arenaHalfH, WORLD_H / 2 + this.arenaHalfH);
+      this.resolvePillarCollisions(hero);
+    }
+
+    // Combat Skills & Attacks
+    if ((edgeBits & INPUT_BIT.ABSORB) !== 0) this.tryCoopAbsorbEcho(actor);
+    if ((edgeBits & INPUT_BIT.PARRY) !== 0) this.tryCoopReverseCounter(actor, false);
+    if ((edgeBits & INPUT_BIT.DUAL_ULT) !== 0) this.triggerCoopDualUltimate(actor);
+    if ((edgeBits & INPUT_BIT.TACTICAL) !== 0) this.castCoopTactical(actor, aimX, aimY);
+    if ((edgeBits & INPUT_BIT.ECHO) !== 0) this.castCoopEcho(actor, aimX, aimY);
+    if ((edgeBits & INPUT_BIT.LIBERATION) !== 0) this.castCoopLiberation(actor);
+    if ((edgeBits & INPUT_BIT.SKILL_HOLD) !== 0) this.castCoopSkillHold(actor);
+    if ((edgeBits & INPUT_BIT.SKILL_TAP) !== 0) this.castCoopSkillTap(actor, aimX, aimY);
+    if ((edgeBits & INPUT_BIT.HEAVY) !== 0) this.castCoopHeavy(actor, aimX, aimY);
+    if ((continuousBits & INPUT_BIT.ATTACK) !== 0 && actor.attackCd <= 0) {
+      this.castCoopNormalAttack(actor, aimX, aimY);
+    }
+
+    // Update facing & sustained pose
+    if (Math.abs(hero.vx) > 20) actor.facingLeft = hero.vx < 0;
+    else actor.facingLeft = Math.cos(aimAngle) < 0;
+
+    if (actor.poseTimer <= 0) {
+      if (actor.char === 'phoebe') {
+        if (actor.shieldTimer > 0) actor.pose = 'shield';
+        else if (actor.gliding) actor.pose = 'glide';
+        else if (actor.grappleState) actor.pose = 'dash';
+        else actor.pose = 'idle';
+      } else {
+        if (this.hecatePhantom !== null) actor.pose = 'ultimate';
+        else if (actor.grappleState) actor.pose = 'dodge';
+        else actor.pose = 'idle';
+      }
+    }
+  }
+
+  private setCoopPose(actor: CoopCombatantState, pose: CoopCombatantState['pose'], dur: number): void {
+    actor.pose = pose;
+    actor.poseTimer = Math.max(actor.poseTimer, dur);
+  }
+
+  private dealCoopDamage(
+    actor: CoopCombatantState,
+    e: EchoEnemyEntity,
+    raw: number,
+    el: ElementType | 'none',
+    vibDmg = 0
+  ): void {
+    const isDummy = this.dummyId !== null && e.id === this.dummyId;
+    const before = e.hp;
+    const prevDummyTotal = this.dummyTotalDmg;
+    this.dealDamage(e, raw, el, actor.char, vibDmg);
+    const dealt = isDummy ? Math.max(0, this.dummyTotalDmg - prevDummyTotal) : Math.max(0, before - e.hp);
+    if (dealt > 0) {
+      actor.damageDealt += dealt;
+      actor.dpsLog.push({ t: this.timeSec, dmg: dealt });
+      actor.dualCharge = clamp(actor.dualCharge + 0.85, 0, 100);
+    }
+  }
+
+  private castCoopNormalAttack(actor: CoopCombatantState, mx: number, my: number): void {
+    const hero = actor.entity;
+    const ang = Math.atan2(my - hero.y, mx - hero.x);
+    const dodgeMult = actor.dodgeCounterTimer > 0 ? 1.8 : 1.0;
+    actor.dodgeCounterTimer = 0;
+    actor.weaponSwing = 0.9;
+
+    if (actor.char === 'phoebe') {
+      const inMirror = this.mirrorRings.some((mr) => Math.hypot(hero.x - mr.x, hero.y - mr.y) <= mr.radius);
+      actor.attackCd = inMirror ? 0.16 : 0.24;
+      if (inMirror) {
+        actor.mirrorCombo++;
+        if (actor.mirrorCombo >= 4) {
+          actor.mirrorCombo = 0;
+          this.castCoopSwordRain(actor, mx, my);
+        }
+      } else {
+        actor.mirrorCombo = 0;
+      }
+      const bolts = inMirror ? 2 : 1;
+      for (let k = 0; k < bolts; k++) {
+        const a = ang + (bolts === 2 ? (k === 0 ? -0.1 : 0.1) : 0);
+        this.projectiles.push({
+          id: this.nextEntityId++,
+          owner: 'phoebe',
+          coopActor: actor.slot,
+          kind: inMirror ? 'shamir_star' : 'spectro_bolt',
+          element: 'spectro',
+          x: hero.x,
+          y: hero.y - 16,
+          vx: Math.cos(a) * (inMirror ? 760 : 620),
+          vy: Math.sin(a) * (inMirror ? 760 : 620),
+          radius: inMirror ? 13 : 11,
+          damage: (inMirror ? 46 : 34) * dodgeMult,
+          vibDamage: inMirror ? 20 : 14,
+          critChance: this.getEchoStats().critRate,
+          pierce: 1,
+          bouncesLeft: 0,
+          life: 1.0,
+          maxLife: 1.0,
+          rot: a,
+          rotSpeed: 0,
+          color: actor.weaponId === 'luminous_hymn' ? '#e879f9' : inMirror ? '#fde047' : '#fef08a',
+          hitIds: new Set(),
+        });
+      }
+    } else {
+      actor.attackCd = 0.22;
+      this.setCoopPose(actor, 'music_slash', 0.34);
+      actor.combo = (actor.combo + 1) % 3;
+      if (actor.reincarnation) {
+        actor.reincarnation = false;
+        if (actor.notes.length < 6) actor.notes.push('string');
+        actor.aftersound++;
+        this.emitCoopVfx({ actor: actor.slot, kind: 'slash_ribbon', x: hero.x, y: hero.y - 14, angle: ang, arcSpan: Math.PI * 0.92, radius: 92, color: '#180010', color2: '#ff2a55', width: 26 });
+        this.emitCoopVfx({ actor: actor.slot, kind: 'spider_lily', x: hero.x + Math.cos(ang) * 76, y: hero.y + Math.sin(ang) * 76, radius: 86, color: '#fb7185' });
+        this.addLilyNode(hero.x + Math.cos(ang) * 76, hero.y + Math.sin(ang) * 76, 7.0);
+        this.projectiles.push({
+          id: this.nextEntityId++,
+          owner: 'phrolova',
+          coopActor: actor.slot,
+          kind: 'havoc_slash',
+          element: 'havoc',
+          x: hero.x,
+          y: hero.y - 14,
+          vx: Math.cos(ang) * 650,
+          vy: Math.sin(ang) * 650,
+          radius: 26,
+          damage: (118 + actor.aftersound * 10) * dodgeMult,
+          vibDamage: 42,
+          critChance: this.getEchoStats().critRate,
+          pierce: 4,
+          bouncesLeft: 0,
+          life: 0.52,
+          maxLife: 0.52,
+          rot: ang,
+          rotSpeed: 0,
+          color: '#ff2a55',
+          hitIds: new Set(),
+        });
+      } else {
+        if (actor.combo === 2) actor.reincarnation = true;
+        this.emitCoopVfx({ actor: actor.slot, kind: 'slash_ribbon', x: hero.x, y: hero.y - 14, angle: ang, arcSpan: 1.35, radius: 62, color: '#2e1065', color2: '#c084fc', width: 16 });
+        this.projectiles.push({
+          id: this.nextEntityId++,
+          owner: 'phrolova',
+          coopActor: actor.slot,
+          kind: 'havoc_slash',
+          element: 'havoc',
+          x: hero.x,
+          y: hero.y - 14,
+          vx: Math.cos(ang) * 620,
+          vy: Math.sin(ang) * 620,
+          radius: 16,
+          damage: 38 * dodgeMult,
+          vibDamage: 16,
+          critChance: this.getEchoStats().critRate,
+          pierce: 2,
+          bouncesLeft: 0,
+          life: 0.5,
+          maxLife: 0.5,
+          rot: ang,
+          rotSpeed: 0,
+          color: '#c084fc',
+          hitIds: new Set(),
+        });
+      }
+    }
+    this.tryCoopReverseCounter(actor, true);
+  }
+
+  private castCoopHeavy(actor: CoopCombatantState, mx: number, my: number): void {
+    const hero = actor.entity;
+    if (actor.char === 'phoebe') {
+      if (actor.prayer >= 100 && actor.stance !== 'absolution') {
+        actor.prayer = 0;
+        actor.fervor = 120;
+        actor.stance = 'absolution';
+        this.emitCoopVfx({ actor: actor.slot, kind: 'feathers', x: hero.x, y: hero.y, color: '#fde047' });
+      }
+      const cost = actor.stance === 'absolution' ? 15 : 30;
+      if (actor.fervor < cost) return;
+      actor.fervor -= cost;
+      this.setCoopPose(actor, 'heavy_cast', 0.48);
+      actor.weaponSwing = 1.0;
+      const isConf = actor.stance === 'confession';
+      const r = 142;
+      this.emitCoopVfx({ actor: actor.slot, kind: 'shockwave', x: mx, y: my, radius: r, color: isConf ? '#38bdf8' : '#fde047', width: 10 });
+      this.emitCoopVfx({ actor: actor.slot, kind: 'feathers', x: mx, y: my, color: isConf ? '#38bdf8' : '#fde047' });
+      if (actor.weaponId === 'radiant_bbq_skewer') {
+        for (let k = -1; k <= 1; k++) {
+          this.projectiles.push({
+            id: this.nextEntityId++,
+            owner: 'phoebe',
+            coopActor: actor.slot,
+            kind: 'skewer_meteor',
+            element: 'spectro',
+            x: mx + k * 42,
+            y: my - 190,
+            vx: k * 25,
+            vy: 560,
+            radius: 22,
+            damage: 145,
+            vibDamage: 42,
+            critChance: this.getEchoStats().critRate,
+            pierce: 2,
+            bouncesLeft: 0,
+            life: 0.75,
+            maxLife: 0.75,
+            rot: 1.5,
+            rotSpeed: 8,
+            color: '#fb923c',
+            hitIds: new Set(),
+          });
+        }
+      }
+      for (const e of this.enemyHash.queryCircle(mx, my, r, this.queryBuf)) {
+        if (isConf) {
+          this.applyFrazzle(e, 5);
+          this.dealCoopDamage(actor, e, 118, 'spectro', 42);
+        } else {
+          const fm = e.frazzleStacks > 0 ? 2.8 : 1.0;
+          this.dealCoopDamage(actor, e, 190 * fm, 'spectro', 56);
+        }
+      }
+      this.dualUltCharge = clamp(this.dualUltCharge + 10, 0, 100);
+    } else {
+      if (actor.notes.length < 6) return;
+      actor.tuned = true;
+      this.setCoopPose(actor, 'music_slash', 0.55);
+      actor.weaponSwing = 1.0;
+      this.emitCoopVfx({ actor: actor.slot, kind: 'spiral_finale', x: hero.x, y: hero.y });
+      this.emitCoopVfx({ actor: actor.slot, kind: 'shockwave', x: hero.x, y: hero.y, radius: 320, color: '#e11d48', width: 12 });
+      const dmg = 340 + actor.aftersound * 28;
+      for (const e of this.enemyHash.queryCircle(hero.x, hero.y, 320, this.queryBuf)) {
+        e.x += (hero.x - e.x) * 0.48;
+        e.y += (hero.y - e.y) * 0.48;
+        e.freezeTimer = Math.max(e.freezeTimer, 1.5);
+        this.dealCoopDamage(actor, e, dmg, 'havoc', 110);
+      }
+      this.dualUltCharge = clamp(this.dualUltCharge + 18, 0, 100);
+      this.emitCoopVfx({ actor: actor.slot, kind: 'judgment', x: hero.x, y: hero.y, text: '谱曲终末! 已进入【定音】!', color: '#ff2a55' });
+    }
+  }
+
+  private castCoopSkillHold(actor: CoopCombatantState): void {
+    if (actor.char === 'phoebe' && actor.prayer >= 100) {
+      actor.prayer = 0;
+      actor.fervor = 120;
+      actor.stance = 'confession';
+      this.emitCoopVfx({ actor: actor.slot, kind: 'feathers', x: actor.entity.x, y: actor.entity.y, color: '#38bdf8' });
+      this.emitCoopVfx({ actor: actor.slot, kind: 'shockwave', x: actor.entity.x, y: actor.entity.y, radius: 170, color: '#38bdf8', width: 8 });
+      this.emitCoopVfx({ actor: actor.slot, kind: 'judgment', x: actor.entity.x, y: actor.entity.y, text: '切换【告解形态】(+5光噪)', color: '#38bdf8' });
+    }
+  }
+
+  private castCoopSkillTap(actor: CoopCombatantState, mx: number, my: number): void {
+    const hero = actor.entity;
+    if (actor.char === 'phoebe') {
+      if (this.mirrorRings.length > 0 && actor.skillCd <= 0.1) {
+        const mr = this.mirrorRings.pop()!;
+        hero.x = mr.x;
+        hero.y = mr.y;
+        hero.invulnTimer = 0.4;
+        actor.skillCd = 3.8;
+        this.audio.playMirrorRing();
+        this.emitCoopVfx({ actor: actor.slot, kind: 'shockwave', x: mr.x, y: mr.y, radius: mr.radius, color: '#fde047', width: 10 });
+        for (const e of this.enemyHash.queryCircle(mr.x, mr.y, mr.radius, this.queryBuf)) {
+          this.dealCoopDamage(actor, e, 150, 'spectro', 48);
+        }
+      } else if (actor.skillCd <= 0) {
+        actor.skillCd = 0.65;
+        const r = MIRROR_RING_RADIUS;
+        if (this.mirrorRings.length >= 2) this.mirrorRings.shift();
+        this.mirrorRings.push({ id: this.nextEntityId++, x: mx, y: my, radius: r, life: 22, maxLife: 22, freezeDone: false, pulseCd: 0.9 });
+        this.audio.playMirrorRing();
+        this.emitCoopVfx({ actor: actor.slot, kind: 'shockwave', x: mx, y: my, radius: r, color: '#fde047', width: 8 });
+        for (const e of this.enemyHash.queryCircle(mx, my, r, this.queryBuf)) {
+          e.freezeTimer = Math.max(e.freezeTimer, 2.0);
+          if (e.echoId === 'hoartoise') e.tortoiseFlipped = true;
+          this.dealCoopDamage(actor, e, 78, 'spectro', 28);
+        }
+      }
+    } else {
+      if (this.hecatePhantom && !actor.requiemUsed) {
+        actor.requiemUsed = true;
+        this.setCoopPose(actor, 'music_slash', 0.65);
+        actor.weaponSwing = 1.0;
+        const cx = this.hecatePhantom.x;
+        const cy = this.hecatePhantom.y;
+        this.emitCoopVfx({ actor: actor.slot, kind: 'requiem_cross', x: cx, y: cy });
+        this.emitCoopVfx({ actor: actor.slot, kind: 'spider_lily', x: cx, y: cy, radius: 340, color: '#ff2a55' });
+        for (const e of this.allLivingTargets()) {
+          if (Math.hypot(e.x - cx, e.y - cy) <= 620) {
+            e.x += (cx - e.x) * 0.52;
+            e.y += (cy - e.y) * 0.52;
+            this.dealCoopDamage(actor, e, 480 + actor.aftersound * 26, 'havoc', 260);
+          }
+        }
+        this.emitCoopVfx({ actor: actor.slot, kind: 'judgment', x: cx, y: cy, text: '终章 · 安魂交叉斩!!', color: '#ff2a55' });
+        return;
+      }
+      if (actor.skillCd > 0) return;
+      actor.skillCd = 3.2;
+      this.setCoopPose(actor, 'music_slash', 0.42);
+      actor.weaponSwing = 1.0;
+      if (actor.reincarnation) {
+        actor.reincarnation = false;
+        if (actor.notes.length < 6) actor.notes.push('vocal');
+        actor.aftersound++;
+        this.addLilyNode(hero.x, hero.y, 7.5);
+        this.emitCoopVfx({ actor: actor.slot, kind: 'spider_lily', x: hero.x, y: hero.y, radius: 215, color: '#ff2a55' });
+        this.emitCoopVfx({ actor: actor.slot, kind: 'shockwave', x: hero.x, y: hero.y, radius: 215, color: '#e11d48', width: 8 });
+        for (const e of this.enemyHash.queryCircle(hero.x, hero.y, 215, this.queryBuf)) {
+          if (e.echoId === 'hoartoise') e.tortoiseFlipped = true;
+          this.dealCoopDamage(actor, e, 155 + actor.aftersound * 12, 'havoc', 45);
+        }
+      } else {
+        actor.reincarnation = true;
+      }
+    }
+  }
+
+  private castCoopTactical(actor: CoopCombatantState, mx: number, my: number): void {
+    const hero = actor.entity;
+    if (actor.char === 'phoebe') {
+      if (actor.shieldTimer > 0) {
+        this.detonateCoopPhoebeShield(actor);
+        return;
+      }
+      if (actor.shieldCd > 0) return;
+      actor.shieldTimer = 4.0;
+      actor.shieldCd = 10.0;
+      this.setCoopPose(actor, 'shield', 0.65);
+      actor.weaponSwing = 1.0;
+      this.audio.playMirrorRing();
+      this.emitCoopVfx({ actor: actor.slot, kind: 'shockwave', x: hero.x, y: hero.y - 22, radius: 115, color: '#fde047', width: 8 });
+      this.emitCoopVfx({ actor: actor.slot, kind: 'feathers', x: hero.x, y: hero.y - 20, color: '#fde047' });
+    } else {
+      if (actor.waltzCd > 0) return;
+      actor.waltzCd = 7.0;
+      const ang = Math.atan2(my - hero.y, mx - hero.x);
+      actor.aimAngle = ang;
+      actor.weaponSwing = 1.0;
+      actor.facingLeft = Math.cos(ang) < 0;
+      this.setCoopPose(actor, 'pierce_dash', 0.5);
+      hero.invulnTimer = Math.max(hero.invulnTimer, 0.42);
+      const sx = hero.x;
+      const sy = hero.y;
+      const tx = clamp(sx + Math.cos(ang) * 310, WORLD_W / 2 - this.arenaHalfW, WORLD_W / 2 + this.arenaHalfW);
+      const ty = clamp(sy + Math.sin(ang) * 310, WORLD_H / 2 - this.arenaHalfH, WORLD_H / 2 + this.arenaHalfH);
+      for (let step = 0; step < 3; step++) {
+        const f = (step + 1) / 3;
+        const bx = sx + (tx - sx) * f;
+        const by = sy + (ty - sy) * f;
+        hero.afterimages.push({ x: bx, y: by, life: 0.72, flipX: actor.facingLeft, view: 'side' });
+        this.groundZones.push({ id: this.nextEntityId++, kind: 'music_bud', x: bx, y: by, radius: 108, life: 1.2, maxLife: 1.2, damage: 155, tickCd: 9, owner: 'friendly' });
+      }
+      this.emitCoopVfx({ actor: actor.slot, kind: 'slash_ribbon', x: (sx + tx) * 0.5, y: (sy + ty) * 0.5 - 16, angle: ang, arcSpan: 1.1, radius: 145, color: '#19000d', color2: '#ff2a55', width: 28 });
+      this.emitCoopVfx({ actor: actor.slot, kind: 'decal', x: tx, y: ty, radius: 78, color: '#ff2a55', decalKind: 'lily_petals' });
+      for (const e of this.allLivingTargets()) {
+        if (distToSegSq(e.x, e.y, sx, sy, tx, ty) <= (46 + e.radius) ** 2) {
+          this.dealCoopDamage(actor, e, 145 + actor.aftersound * 12, 'havoc', 38);
+          if (actor.notes.length < 6) actor.notes.push(actor.notes.length % 2 === 0 ? 'string' : 'vocal');
+        }
+      }
+      hero.x = tx;
+      hero.y = ty;
+      this.audio.playHecateSlash();
+    }
+  }
+
+  private detonateCoopPhoebeShield(actor: CoopCombatantState): void {
+    actor.shieldTimer = 0;
+    this.setCoopPose(actor, 'heavy_cast', 0.4);
+    this.audio.playMirrorRing();
+    this.emitCoopVfx({ actor: actor.slot, kind: 'decal', x: actor.entity.x, y: actor.entity.y, radius: 92, color: '#fde047', decalKind: 'glass_crack' });
+    this.emitCoopVfx({ actor: actor.slot, kind: 'shockwave', x: actor.entity.x, y: actor.entity.y - 20, radius: 185, color: '#fde047', width: 9 });
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2;
+      this.projectiles.push({
+        id: this.nextEntityId++,
+        owner: 'phoebe',
+        coopActor: actor.slot,
+        kind: 'starflare_heavy',
+        element: 'spectro',
+        x: actor.entity.x,
+        y: actor.entity.y - 20,
+        vx: Math.cos(a) * 460,
+        vy: Math.sin(a) * 460,
+        radius: 14,
+        damage: 130,
+        vibDamage: 32,
+        critChance: this.getEchoStats().critRate,
+        pierce: 1,
+        bouncesLeft: 0,
+        life: 1.8,
+        maxLife: 1.8,
+        rot: a,
+        rotSpeed: 6,
+        color: '#fde047',
+        hitIds: new Set(),
+        homing: true,
+        frazzleAdd: 2,
+      });
+    }
+  }
+
+  private castCoopSwordRain(actor: CoopCombatantState, cx: number, cy: number): void {
+    this.setCoopPose(actor, 'heavy_cast', 0.62);
+    actor.weaponSwing = 1.0;
+    this.emitCoopVfx({ actor: actor.slot, kind: 'sword_rain', x: cx, y: cy });
+    this.emitCoopVfx({ actor: actor.slot, kind: 'shockwave', x: cx, y: cy, radius: 245, color: '#fde047', width: 11 });
+    for (const e of this.enemyHash.queryCircle(cx, cy, 245, this.queryBuf)) {
+      e.x += (cx - e.x) * 0.48;
+      e.y += (cy - e.y) * 0.48;
+      const bonus = e.frazzleStacks > 0 ? e.frazzleStacks * 65 : 0;
+      e.frazzleStacks = 0;
+      this.dealCoopDamage(actor, e, 245 + bonus, 'spectro', 82);
+    }
+  }
+
+  private castCoopLiberation(actor: CoopCombatantState): void {
+    const hero = actor.entity;
+    if (actor.char === 'phoebe') {
+      if (actor.libCd > 0) return;
+      actor.libCd = 16;
+      actor.dualCharge = clamp(actor.dualCharge + 32, 0, 100);
+      this.setCoopPose(actor, 'ultimate', 1.15);
+      this.pendingDpsMarker = 'lib';
+      this.emitCoopVfx({ actor: actor.slot, kind: 'cutin_single', x: hero.x, y: hero.y, char: 'phoebe', skinId: actor.skinId, text: '启明之誓愿', subtext: 'ENLIGHTENMENT · RADIANT SHATTER' });
+      this.emitCoopVfx({ actor: actor.slot, kind: 'stained_barrage', x: hero.x, y: hero.y });
+      this.emitCoopVfx({ actor: actor.slot, kind: 'decal', x: hero.x, y: hero.y, radius: 175, color: '#fde047', decalKind: 'glass_crack' });
+      this.emitCoopVfx({ actor: actor.slot, kind: 'shockwave', x: hero.x, y: hero.y, radius: 680, color: '#fde047', width: 16 });
+      const isConf = actor.stance === 'confession';
+      for (const e of this.allLivingTargets()) {
+        if (Math.hypot(e.x - hero.x, e.y - hero.y) <= 720) {
+          if (isConf) this.applyFrazzle(e, 8);
+          this.dealCoopDamage(actor, e, isConf ? 260 : 520 * (e.frazzleStacks > 0 ? 1.8 : 1), 'spectro', 120);
+        }
+      }
+    } else {
+      if (this.hecatePhantom) {
+        const hx = this.hecatePhantom.x;
+        const hy = this.hecatePhantom.y;
+        this.hecatePhantom = null;
+        this.emitCoopVfx({ actor: actor.slot, kind: 'spider_lily', x: hx, y: hy, radius: 460, color: '#ff2a55' });
+        this.emitCoopVfx({ actor: actor.slot, kind: 'shockwave', x: hx, y: hy, radius: 560, color: '#ff2a55', width: 14 });
+        for (const e of this.allLivingTargets()) {
+          if (Math.hypot(e.x - hx, e.y - hy) <= 580) {
+            this.dealCoopDamage(actor, e, 460 + actor.aftersound * 30, 'havoc', 130);
+          }
+        }
+        return;
+      }
+      if (!actor.tuned && actor.libCd > 0) return;
+      actor.tuned = false;
+      actor.libCd = 22;
+      actor.requiemUsed = false;
+      this.style.addAction('liberation', 80);
+      actor.dualCharge = clamp(actor.dualCharge + 32, 0, 100);
+      this.setCoopPose(actor, 'ultimate', 1.2);
+      this.pendingDpsMarker = 'lib';
+      this.hecatePhantom = {
+        x: hero.x + 65,
+        y: hero.y - 10,
+        life: 20,
+        maxLife: 20,
+        notes: actor.notes.length > 0 ? [...actor.notes] : ['string', 'vocal', 'string', 'vocal', 'string', 'vocal'],
+        noteIndex: 0,
+        actCd: 0.6,
+        slashAnim: 0,
+        slashAngle: 0,
+      };
+      actor.notes = [];
+      this.emitCoopVfx({ actor: actor.slot, kind: 'cutin_single', x: hero.x, y: hero.y, char: 'phrolova', skinId: actor.skinId, text: '指挥状态 · 赫卡忒降临', subtext: 'MAESTRO · SCARLET OVERTURE' });
+      this.emitCoopVfx({ actor: actor.slot, kind: 'spider_lily', x: hero.x, y: hero.y, radius: 320, color: '#ff2a55' });
+      this.emitCoopVfx({ actor: actor.slot, kind: 'decal', x: hero.x, y: hero.y, radius: 170, color: '#ff2a55', decalKind: 'burnt_staff' });
+    }
+  }
+
+  private castCoopEcho(actor: CoopCombatantState, mx: number, my: number): void {
+    if (actor.echoCd > 0) return;
+    const def = ECHO_DEFS[actor.mainEchoId];
+    actor.echoCd = actor.echoMaxCd;
+    this.echoCasts++;
+    const hero = actor.entity;
+    const ang = Math.atan2(my - hero.y, mx - hero.x);
+    this.emitCoopVfx({ actor: actor.slot, kind: 'echo_proj', x: hero.x, y: hero.y, echoId: actor.mainEchoId, color: def.accent });
+    this.emitCoopVfx({ actor: actor.slot, kind: 'shockwave', x: hero.x, y: hero.y, radius: 240, color: def.accent, width: 10 });
+    if (this.hecatePhantom) this.triggerHecateConcertoSlash();
+
+    if (actor.mainEchoId === 'diurnus_knight') {
+      for (let i = -1; i <= 1; i++) {
+        const a = ang + i * 0.28;
+        this.projectiles.push({ id: this.nextEntityId++, owner: actor.char, coopActor: actor.slot, kind: 'echo_sword', element: 'spectro', x: hero.x, y: hero.y - 16, vx: Math.cos(a) * 650, vy: Math.sin(a) * 650, radius: 26, damage: 175, vibDamage: 65, critChance: this.getEchoStats().critRate, pierce: 5, bouncesLeft: 0, life: 0.9, maxLife: 0.9, rot: a, rotSpeed: 0, color: '#fbbf24', hitIds: new Set(), frazzleAdd: 2 });
+      }
+    } else {
+      for (const e of this.enemyHash.queryCircle(hero.x, hero.y, 260, this.queryBuf)) {
+        if (actor.mainEchoId === 'sentry_construct') e.freezeTimer = Math.max(e.freezeTimer, 2.5);
+        this.dealCoopDamage(actor, e, 240, actor.char === 'phoebe' ? 'spectro' : 'havoc', 120);
+      }
+    }
+  }
+
+  private tryCoopAbsorbEcho(actor: CoopCombatantState): void {
+    const hero = actor.entity;
+    const flag: 'pickedByP1' | 'pickedByP2' = actor.slot === 'p1' ? 'pickedByP1' : 'pickedByP2';
+    let bestIdx = -1;
+    let bestD = 135;
+    for (let i = 0; i < this.echoDrops.length; i++) {
+      if (this.echoDrops[i][flag]) continue;
+      const d = Math.hypot(this.echoDrops[i].x - hero.x, this.echoDrops[i].y - hero.y);
+      if (d < bestD) { bestD = d; bestIdx = i; }
+    }
+    if (bestIdx < 0) return;
+    const drop = this.echoDrops[bestIdx];
+    drop[flag] = true;
+    // Shared drop: only remove from world after BOTH P1 and P2 have independently absorbed it!
+    if (drop.pickedByP1 && drop.pickedByP2) {
+      this.echoDrops.splice(bestIdx, 1);
+    }
+    if (actor.slot === 'p1') this.echoInventory.unshift({ ...drop.echo });
+    actor.mainEchoId = drop.echo.id;
+    actor.echoMaxCd = ECHO_DEFS[drop.echo.id].cooldown;
+    this.echoesAbsorbed++;
+    if (drop.echo.shiny) this.shinyAbsorbed++;
+    this.audio.playEchoAbsorb(drop.echo.shiny);
+    this.emitCoopVfx({ actor: actor.slot, kind: 'judgment', x: hero.x, y: hero.y, text: `独立吸收 ${ECHO_DEFS[drop.echo.id].name}!`, color: '#fde047' });
+  }
+
+  private tryCoopReverseCounter(actor: CoopCombatantState, silentIfNone: boolean): void {
+    const hero = actor.entity;
+    if (!silentIfNone) this.parryAttempts++;
+    const extraWin = actor.weaponId === 'augment' ? 0.05 : 0;
+    let countered = 0;
+
+    for (const e of this.allLivingTargets()) {
+      if (e.parryWindowTimer > 0 && Math.hypot(e.x - hero.x, e.y - hero.y) <= 215 + e.radius) {
+        if (e.parryWindowTimer <= PARRY_WINDOW_SEC + extraWin) {
+          e.parryWindowTimer = 0;
+          e.aiState = 'idle';
+          e.attackCd = 1.6;
+          if (e.echoId === 'hoartoise') e.tortoiseFlipped = true;
+          this.damageVibration(e, e.maxVibration * 0.36);
+          this.dealCoopDamage(actor, e, 170, actor.char === 'phoebe' ? 'spectro' : 'havoc', 0);
+          countered++;
+        }
+      }
+    }
+
+    for (const pr of this.projectiles) {
+      if (pr.owner === 'enemy' && pr.parryable && Math.hypot(pr.x - hero.x, pr.y - hero.y) <= 140) {
+        pr.owner = actor.char;
+        pr.coopActor = actor.slot;
+        pr.parryable = false;
+        pr.kind = 'parried_bolt';
+        pr.homing = true;
+        pr.damage *= 3.0;
+        pr.color = '#fde047';
+        pr.vx = -pr.vx * 1.8;
+        pr.vy = -pr.vy * 1.8;
+        pr.life = 2.4;
+        pr.hitIds.clear();
+        countered++;
+      }
+    }
+
+    if (countered > 0) {
+      this.parryCount += countered;
+      actor.parries += countered;
+      this.combo += countered;
+      actor.dualCharge = clamp(actor.dualCharge + 22, 0, 100);
+      if (actor.char === 'phrolova') {
+        this.setCoopPose(actor, 'parry', 0.48);
+        if (actor.notes.length < 6) actor.notes.push('string');
+      } else {
+        actor.prayer = Math.min(100, actor.prayer + 20);
+      }
+      if (this.modeCtrl.hecateDrillActive) this.modeCtrl.drillParryStreak += countered;
+      this.emitCoopVfx({ actor: actor.slot, kind: 'parry_impact', x: hero.x, y: hero.y - 24 });
+      this.emitCoopVfx({ actor: actor.slot, kind: 'judgment', x: hero.x, y: hero.y, text: `逆势回击 ×${countered}! 铛——!`, color: '#fde047' });
+    } else if (!silentIfNone && actor.slot === 'p1') {
+      this.pushJudgment('空振~ 等黄白双圈重合!', '#fda4af');
+    }
+  }
+
+  private triggerCoopDualUltimate(actor: CoopCombatantState): void {
+    const p1 = this.coopP1;
+    const p2 = this.coopP2;
+    if (!p1 || !p2) return;
+
+    // 1. If the OTHER player already initiated the 2.0s Overload Sync Window -> DOUBLE OVERLOAD!!
+    if (
+      this.coopOverloadWindowSec > 0 &&
+      this.coopOverloadInitiator !== null &&
+      this.coopOverloadInitiator !== actor.slot
+    ) {
+      this.coopOverloadWindowSec = 0;
+      this.coopOverloadInitiator = null;
+      this.executeCoopDualUltimate(true);
+      return;
+    }
+
+    // Already waiting for teammate response
+    if (this.coopOverloadWindowSec > 0 && this.coopOverloadInitiator === actor.slot) {
+      return;
+    }
+
+    // Require BOTH players' G gauges to be full (100%) to initiate Dual Ultimate!
+    if (p1.dualCharge < 100 || p2.dualCharge < 100) {
+      this.emitCoopVfx({
+        actor: actor.slot,
+        kind: 'judgment',
+        x: actor.entity.x,
+        y: actor.entity.y,
+        text: `合体充能 P1:${Math.round(p1.dualCharge)}% / P2:${Math.round(p2.dualCharge)}%`,
+        color: '#fda4af',
+      });
+      return;
+    }
+
+    // Open 2.0s Synchronized Overload Window!
+    p1.dualCharge = 0;
+    p2.dualCharge = 0;
+    this.dualUltCharge = 0;
+    this.coopOverloadWindowSec = 2.0;
+    this.coopOverloadInitiator = actor.slot;
+    this.audio.playTutorialChime();
+    this.coopNet.send({ t: 'SNAP', data: this.buildCoopWorldSnapshot() });
+    this.emitHud();
+  }
+
+  private executeCoopDualUltimate(isCoopOverload: boolean): void {
+    const p1 = this.coopP1;
+    const p2 = this.coopP2;
+    if (!p1 || !p2) return;
+
+    if (isCoopOverload) this.coopOverloadCount++;
+    const mult = isCoopOverload ? 2.0 : 1.0;
+    this.setCoopPose(p1, 'ultimate', 1.45);
+    this.setCoopPose(p2, 'ultimate', 1.45);
+    const cx = (p1.entity.x + p2.entity.x) * 0.5;
+    const cy = (p1.entity.y + p2.entity.y) * 0.5;
+
+    this.emitCoopVfx({
+      actor: 'sys',
+      kind: 'cutin_dual',
+      x: cx,
+      y: cy,
+      skinId: p1.skinId,
+      skinId2: p2.skinId,
+      overload: isCoopOverload,
+    });
+    this.emitCoopVfx({ actor: 'sys', kind: 'stained_barrage', x: cx, y: cy });
+    this.emitCoopVfx({ actor: 'sys', kind: 'spider_lily', x: cx, y: cy, radius: 460, color: '#ff2a55' });
+    this.emitCoopVfx({ actor: 'sys', kind: 'shockwave', x: cx, y: cy, radius: 780 * mult, color: '#fde047', width: 16 });
+    this.vfx.curtainOpen = 1;
+    for (const e of this.allLivingTargets()) {
+      this.applyFrazzle(e, isCoopOverload ? 10 : 6);
+      this.dealCoopDamage(p1, e, 680 * mult, 'spectro', 150 * mult);
+      this.dealCoopDamage(p2, e, 680 * mult, 'havoc', 150 * mult);
+    }
+    const msg = isCoopOverload
+      ? '⚡ 双人同按超载!! 圣光与终末 ×200% 交响核爆!!'
+      : '✦ 圣光与终末 · 双人交响核爆!!';
+    this.pushJudgment(msg, '#fde047');
+    this.coopNet.send({ t: 'VFX', data: { actor: 'sys', kind: 'judgment', x: cx, y: cy, text: msg, color: '#fde047' } });
+  }
+
+  private packHeroSnap(a: CoopCombatantState): CoopWorldSnapshot['p1'] {
+    return {
+      x: Math.round(a.entity.x * 10) / 10,
+      y: Math.round(a.entity.y * 10) / 10,
+      vx: Math.round(a.entity.vx),
+      vy: Math.round(a.entity.vy),
+      hp: Math.max(0, Math.round(a.hp)),
+      maxHp: a.maxHp,
+      char: a.char,
+      skinId: a.skinId,
+      weaponId: a.weaponId,
+      pose: a.pose,
+      facingLeft: a.facingLeft,
+      weaponSwing: Math.round(a.weaponSwing * 100) / 100,
+      aimAngle: Math.round(a.aimAngle * 100) / 100,
+      stance: a.stance,
+      prayer: Math.round(a.prayer),
+      fervor: Math.round(a.fervor),
+      mirrorCombo: a.mirrorCombo,
+      notes: [...a.notes],
+      aftersound: a.aftersound,
+      reincarnation: a.reincarnation,
+      tuned: a.tuned,
+      requiemReady: this.hecatePhantom !== null && !a.requiemUsed,
+      gliding: a.gliding,
+      stamina: Math.round(a.stamina),
+      shieldActive: a.shieldTimer > 0,
+      invuln: Math.round(a.entity.invulnTimer * 100) / 100,
+      skillCd: Math.round(a.skillCd * 10) / 10,
+      libCd: Math.round(a.libCd * 10) / 10,
+      tacticalCd: Math.round((a.char === 'phoebe' ? a.shieldCd : a.waltzCd) * 10) / 10,
+      echoCd: Math.round(a.echoCd * 10) / 10,
+      echoMaxCd: a.echoMaxCd,
+      mainEchoId: a.mainEchoId,
+      dodgeCd: Math.round(a.entity.dodgeCooldown * 100) / 100,
+      grappleCd: Math.round(a.grappleCd * 10) / 10,
+      dualCharge: Math.round(a.dualCharge),
+      downedSec: Math.round(a.downedTimer * 10) / 10,
+      rescueProg: Math.round(a.rescueProgress * 100) / 100,
+      parries: a.parries,
+      dodges: a.perfectDodges,
+      rescues: a.rescues,
+      dmg: Math.round(a.damageDealt),
+      dps3s: Math.round(a.dps3s),
+      peakDps: Math.round(a.peakDps),
+    };
+  }
+
+  private buildCoopWorldSnapshot(): CoopWorldSnapshot {
+    const p1x = this.coopP1?.entity.x ?? WORLD_W / 2;
+    const p1y = this.coopP1?.entity.y ?? WORLD_H / 2;
+    const p2x = this.coopP2?.entity.x ?? WORLD_W / 2;
+    const p2y = this.coopP2?.entity.y ?? WORLD_H / 2;
+
+    // Prioritize Bosses, Lv.120 Red-Names, Shiny, Elites & nearest 28 enemies to P1/P2
+    // so 25Hz JSON packets stay ~3-8KB (strictly below PeerJS's 16KB SCTP frame ceiling!)
+    const prioritizedEnemies = [...this.allLivingTargets()]
+      .sort((a, b) => {
+        const tierA = a.isBoss ? 100000 : a.isRed120 ? 50000 : a.isShiny ? 30000 : a.isElite ? 15000 : 0;
+        const tierB = b.isBoss ? 100000 : b.isRed120 ? 50000 : b.isShiny ? 30000 : b.isElite ? 15000 : 0;
+        if (tierA !== tierB) return tierB - tierA;
+        const dA = Math.min(Math.hypot(a.x - p1x, a.y - p1y), Math.hypot(a.x - p2x, a.y - p2y));
+        const dB = Math.min(Math.hypot(b.x - p1x, b.y - p1y), Math.hypot(b.x - p2x, b.y - p2y));
+        return dA - dB;
+      })
+      .slice(0, 28);
+
+    const prioritizedProjs = [...this.projectiles]
+      .sort((a, b) => (b.parryable ? 1 : 0) - (a.parryable ? 1 : 0))
+      .slice(-24);
+
+    return {
+      seq: this.coopSync.getNextSnapSeq(),
+      timeSec: Math.round(this.timeSec * 100) / 100,
+      biomeStage: this.biomeStage,
+      intermissionActive: this.intermissionActive,
+      intermissionSec: Math.round(this.intermissionSec * 10) / 10,
+      towerFloor: this.modeCtrl.towerFloor,
+      towerTotalStars: this.modeCtrl.towerTotalStars,
+      towerAffixName: this.modeCtrl.towerAffix.name,
+      towerChoosingDoor: this.modeCtrl.towerChoosingDoor,
+      hologramBossIndex: this.modeCtrl.bossRushStage,
+      hologramInterludeSec: Math.round(this.modeCtrl.bossRushInterlude * 10) / 10,
+      arenaRingActive: this.arenaRingActive,
+      arenaRingRadius: Math.round(this.arenaRingRadius),
+      arenaHalfW: this.arenaHalfW,
+      arenaHalfH: this.arenaHalfH,
+      kills: this.kills,
+      level: this.level,
+      xp: Math.round(this.xp),
+      xpNext: this.xpNext,
+      tickets: this.runTickets,
+      concerto: Math.round(this.concerto),
+      dualUltCharge: Math.round(this.dualUltCharge),
+      parryCount: this.parryCount,
+      staggerCount: this.staggerCount,
+      perfectDodges: this.perfectDodges,
+      p1: this.packHeroSnap(this.coopP1!),
+      p2: this.packHeroSnap(this.coopP2!),
+      enemies: prioritizedEnemies.map((e) => ({
+        id: e.id,
+        echoId: e.echoId,
+        x: Math.round(e.x),
+        y: Math.round(e.y),
+        vx: Math.round(e.vx),
+        vy: Math.round(e.vy),
+        r: e.radius,
+        hp: Math.max(0, Math.round(e.hp)),
+        maxHp: e.maxHp,
+        vib: Math.round(e.vibration),
+        maxVib: e.maxVibration,
+        stagger: Math.round(e.staggerTimer * 10) / 10,
+        isBoss: e.isBoss,
+        isElite: e.isElite,
+        isShiny: e.isShiny,
+        isRed120: e.isRed120,
+        shinyLife: Math.round(e.shinyLifeSec),
+        prismEl: e.prismElement,
+        mimic: e.mimicDisguised,
+        flipped: e.tortoiseFlipped,
+        frazzle: e.frazzleStacks,
+        freeze: Math.round(e.freezeTimer * 10) / 10,
+        parryT: Math.round(e.parryWindowTimer * 100) / 100,
+        parryMax: e.parryWindowMax,
+        laser: e.laserActive,
+        laserAng: Math.round(e.laserAngle * 100) / 100,
+        phase: e.phase,
+        aiState: e.aiState,
+      })),
+      projs: prioritizedProjs.map((p) => ({
+        id: p.id,
+        actor: p.coopActor ?? (p.owner === 'enemy' ? 'enemy' : 'p1'),
+        kind: p.kind,
+        x: Math.round(p.x),
+        y: Math.round(p.y),
+        vx: Math.round(p.vx),
+        vy: Math.round(p.vy),
+        r: p.radius,
+        rot: Math.round(p.rot * 100) / 100,
+        color: p.color,
+        parryable: p.parryable,
+      })),
+      rings: this.mirrorRings.map((r) => ({ id: r.id, x: Math.round(r.x), y: Math.round(r.y), r: r.radius })),
+      lilies: this.lilyNodes.map((l) => ({ x: Math.round(l.x), y: Math.round(l.y) })),
+      zones: this.groundZones.slice(-14).map((z) => ({
+        id: z.id,
+        kind: z.kind,
+        x: Math.round(z.x),
+        y: Math.round(z.y),
+        r: z.radius,
+        life: Math.round(z.life * 10) / 10,
+        maxLife: z.maxLife,
+        owner: z.owner,
+      })),
+      drops: this.echoDrops.slice(-12).map((d) => ({
+        id: d.id,
+        echoId: d.echo.id,
+        cost: d.echo.cost,
+        rarity: d.echo.rarity,
+        shiny: d.echo.shiny,
+        x: Math.round(d.x),
+        y: Math.round(d.y),
+        p1: d.pickedByP1 ? 1 : undefined,
+        p2: d.pickedByP2 ? 1 : undefined,
+      })),
+      pickups: this.pickups.slice(-18).map((pk) => ({
+        id: pk.id,
+        kind: pk.kind,
+        x: Math.round(pk.x),
+        y: Math.round(pk.y),
+        p1: pk.pickedByP1 ? 1 : undefined,
+        p2: pk.pickedByP2 ? 1 : undefined,
+      })),
+      hecate: this.hecatePhantom
+        ? {
+            x: Math.round(this.hecatePhantom.x),
+            y: Math.round(this.hecatePhantom.y),
+            life: Math.round(this.hecatePhantom.life * 10) / 10,
+            slashAnim: Math.round(this.hecatePhantom.slashAnim * 100) / 100,
+            slashAng: Math.round(this.hecatePhantom.slashAngle * 100) / 100,
+          }
+        : null,
+      lasers: this.lasers.slice(-10).map((l) => ({
+        x1: Math.round(l.x1),
+        y1: Math.round(l.y1),
+        x2: Math.round(l.x2),
+        y2: Math.round(l.y2),
+        color: l.color,
+        w: l.width,
+        life: Math.round(l.life * 100) / 100,
+        maxLife: l.maxLife,
+        owner: l.owner,
+      })),
+      intermissionP1Ready: this.intermissionActive ? this.coopIntermissionP1Ready : undefined,
+      intermissionP2Ready: this.intermissionActive ? this.coopIntermissionP2Ready : undefined,
+      towerVote:
+        this.mode === 'tower' && this.modeCtrl.towerChoosingDoor
+          ? { p1: this.coopTowerVoteP1, p2: this.coopTowerVoteP2, sec: Math.round(this.coopTowerVoteSec * 10) / 10 }
+          : null,
+      trainingFlags: this.mode === 'training' ? { ...this.modeCtrl.trainingFlags } : undefined,
+      dummyDps:
+        this.mode === 'training' && this.coopP1 && this.coopP2
+          ? {
+              p1: Math.round(this.coopP1.dps3s),
+              p1Tot: Math.round(this.coopP1.damageDealt),
+              p2: Math.round(this.coopP2.dps3s),
+              p2Tot: Math.round(this.coopP2.damageDealt),
+            }
+          : undefined,
+      overloadPrompt:
+        this.coopOverloadWindowSec > 0 && this.coopOverloadInitiator
+          ? { initiator: this.coopOverloadInitiator, sec: Math.round(this.coopOverloadWindowSec * 10) / 10 }
+          : null,
+      levelUpSync: this.coopLevelUpActive
+        ? {
+            active: true,
+            level: this.level,
+            p1Done: this.coopLevelUpP1Done,
+            p2Done: this.coopLevelUpP2Done,
+            sec: Math.round(this.coopLevelUpSec * 10) / 10,
+          }
+        : null,
+    };
+  }
+
+  private applyClientWorldSnapshot(snap: CoopWorldSnapshot): void {
+    if (!this.coopP1 || !this.coopP2) return;
+    this.coopSync.receiveWorldSnapshot(snap, this.coopP1, this.coopP2, this.actionSprites);
+    this.timeSec = snap.timeSec;
+    this.biomeStage = snap.biomeStage;
+    this.intermissionActive = snap.intermissionActive;
+    this.intermissionSec = snap.intermissionSec;
+    this.modeCtrl.towerFloor = snap.towerFloor;
+    this.modeCtrl.towerTotalStars = snap.towerTotalStars;
+    this.modeCtrl.towerChoosingDoor = snap.towerChoosingDoor;
+    this.modeCtrl.bossRushStage = snap.hologramBossIndex;
+    this.modeCtrl.bossRushInterlude = snap.hologramInterludeSec;
+    this.arenaRingActive = snap.arenaRingActive;
+    this.arenaRingRadius = snap.arenaRingRadius;
+    this.arenaHalfW = snap.arenaHalfW;
+    this.arenaHalfH = snap.arenaHalfH;
+    this.kills = snap.kills;
+    this.level = snap.level;
+    this.xp = snap.xp;
+    this.xpNext = snap.xpNext;
+    this.runTickets = snap.tickets;
+    this.concerto = snap.concerto;
+    this.dualUltCharge = snap.dualUltCharge;
+    this.parryCount = snap.parryCount;
+    this.staggerCount = snap.staggerCount;
+    this.perfectDodges = snap.perfectDodges;
+
+    if (snap.intermissionActive) {
+      this.coopClientIntermissionReady = {
+        p1: Boolean(snap.intermissionP1Ready),
+        p2: Boolean(snap.intermissionP2Ready),
+      };
+    } else {
+      this.coopClientIntermissionReady = { p1: false, p2: false };
+    }
+    this.coopClientTowerVote = snap.towerVote ?? null;
+    if (snap.trainingFlags) this.modeCtrl.trainingFlags = { ...snap.trainingFlags };
+    this.coopClientDummyDps = snap.dummyDps ?? null;
+    this.coopClientOverloadPrompt = snap.overloadPrompt ?? null;
+
+    if (snap.levelUpSync?.active) {
+      if (this.coopClientLevelUp) {
+        this.coopClientLevelUp = {
+          ...this.coopClientLevelUp,
+          matePicked: snap.levelUpSync.p1Done,
+          myPicked: this.coopClientLevelUp.myPicked || snap.levelUpSync.p2Done,
+          timerSec: snap.levelUpSync.sec,
+        };
+      }
+    } else if (this.coopClientLevelUp) {
+      this.coopClientLevelUp = null;
+      this.loop?.resetClock(); // Clamp dt <= 0.05s on synced level-up resume!
+    }
+  }
+
+  private stepCoopClient(dt: number, localInput: InputSnapshot): void {
+    const p1 = this.coopP1;
+    const p2 = this.coopP2;
+    if (!p1 || !p2) return;
+
+    // Instant EMOTE_EVENT banter on PC 1~6 / F1~F6!
+    const localEmote = localInput.emotePressed ?? (!this.coopClientLevelUp ? localInput.coopDigitEmote : null);
+    if (localEmote !== null) {
+      this.coopNet.send({ t: 'EMOTE_EVENT', slot: 'p2', char: p2.char, emote: localEmote });
+      this.displayCoopEmote('p2', p2.char, localEmote);
+    }
+
+    // Freeze local prediction cleanly while synced Level-Up modal is active
+    if (this.coopClientLevelUp) {
+      this.hudEmitTimer += dt;
+      if (this.hudEmitTimer >= 0.08) { this.hudEmitTimer = 0; this.emitHud(); }
+      return;
+    }
+
+    this.timeSec += dt;
+    if (this.lastJudgment && (this.lastJudgment.ttl -= dt) <= 0) this.lastJudgment = null;
+    if (this.bossBanner && (this.bossBanner.ttl -= dt) <= 0) this.bossBanner = null;
+    if (this.biomeBanner && (this.biomeBanner.ttl -= dt) <= 0) this.biomeBanner = null;
+
+    if (Math.hypot(localInput.moveX, localInput.moveY) > 0.15) {
+      const ml = Math.hypot(localInput.moveX, localInput.moveY);
+      this.lastMoveDirX = localInput.moveX / ml;
+      this.lastMoveDirY = localInput.moveY / ml;
+    }
+
+    // Touch Smart Soft Lock-On against interpolated clientEnemies!
+    if (this.touchMode) {
+      let best: EchoEnemyEntity | null = null;
+      let bestScore = -1e9;
+      for (const e of this.coopSync.clientEnemies.values()) {
+        if (e.hp <= 0 || e.mimicDisguised) continue;
+        const d = Math.hypot(e.x - p2.entity.x, e.y - p2.entity.y);
+        if (d > 760) continue;
+        const tier = e.isBoss && e.staggerTimer > 0 ? 4000 : e.isBoss ? 3000 : e.isRed120 || e.isElite ? 2000 : 1000;
+        if (tier - d > bestScore) { bestScore = tier - d; best = e; }
+      }
+      this.lockedTarget = best;
+    } else {
+      this.lockedTarget = null;
+    }
+
+    let aimX = localInput.mouseScreenX + this.camX;
+    let aimY = localInput.mouseScreenY + this.camY;
+    if (this.touchMode) {
+      if (this.lockedTarget) {
+        aimX = this.lockedTarget.x;
+        aimY = this.lockedTarget.y;
+      } else {
+        aimX = p2.entity.x + this.lastMoveDirX * 260;
+        aimY = p2.entity.y + this.lastMoveDirY * 260;
+      }
+    }
+    const aimAngle = Math.atan2(aimY - p2.entity.y, aimX - p2.entity.x);
+    this.input.setVirtualAimAngle(aimAngle);
+
+    // 30Hz (or instant rising-edge) Client -> Host input transmission
+    this.coopSync.tickClientSendInput(
+      dt,
+      this.coopNet,
+      localInput.moveX,
+      localInput.moveY,
+      aimAngle,
+      aimX,
+      aimY,
+      localInput.frame.buttonsBitmask,
+      null
+    );
+
+    // 60fps smooth interpolation for P1 & all enemies + local P2 prediction
+    this.coopSync.stepClientInterpolation(
+      dt,
+      p1,
+      p2,
+      localInput.moveX,
+      localInput.moveY,
+      aimAngle,
+      this.audio.getBeatPhase()
+    );
+
+    // Independent Guest Camera centered strictly on P2!
+    this.camX += (clamp(p2.entity.x - this.viewW / 2, 0, Math.max(0, WORLD_W - this.viewW)) - this.camX) * Math.min(1, dt * 7.2);
+    this.camY += (clamp(p2.entity.y - this.viewH / 2, 0, Math.max(0, WORLD_H - this.viewH)) - this.camY) * Math.min(1, dt * 7.2);
+
+    const hasBoss = Array.from(this.coopSync.clientEnemies.values()).some((e) => e.isBoss);
+    this.audio.setIntensity(this.coopSync.clientHecate ? 'overdrive' : hasBoss || this.biomeStage === 3 ? 'boss' : 'calm');
+    this.vfx.update(dt, this.coopSync.clientHecate !== null);
+    this.camera.update(dt, this.settings.screenShake);
+    this.updateEffects(dt);
+    this.banter.update(dt, p2.hp / Math.max(1, p2.maxHp));
+    this.particles.update(dt, WORLD_W, WORLD_H, this.timeSec);
+
+    this.hudEmitTimer += dt;
+    if (this.hudEmitTimer >= 0.05) {
+      this.hudEmitTimer = 0;
+      this.emitHud();
+    }
+  }
+
+  private finishCoopClientRun(pkt: Extract<CoopPacket, { t: 'MATCH_END' }>): void {
+    this.kills = pkt.kills;
+    this.timeSec = pkt.timeSec;
+    this.parryCount = pkt.parryCount;
+    this.staggerCount = pkt.staggerCount;
+    this.perfectDodges = pkt.perfectDodges;
+    this.dpsSamples = pkt.dpsSamples;
+    this.peakDps = pkt.peakDps;
+    this.phoebeDamage = pkt.damageBreakdown.phoebe;
+    this.phrolovaDamage = pkt.damageBreakdown.phrolova;
+    this.hecateDamage = pkt.damageBreakdown.hecate;
+    this.echoDamage = pkt.damageBreakdown.echo;
+    this.reactionDamage = pkt.damageBreakdown.reaction;
+    if (this.coopP1) {
+      this.coopP1.damageDealt = pkt.coopSummary.p1.damage;
+      this.coopP1.parries = pkt.coopSummary.p1.parries;
+      this.coopP1.perfectDodges = pkt.coopSummary.p1.perfectDodges;
+      this.coopP1.rescues = pkt.coopSummary.p1.rescues;
+      this.coopP1.peakDps = pkt.coopSummary.p1.peakDps;
+    }
+    if (this.coopP2) {
+      this.coopP2.damageDealt = pkt.coopSummary.p2.damage;
+      this.coopP2.parries = pkt.coopSummary.p2.parries;
+      this.coopP2.perfectDodges = pkt.coopSummary.p2.perfectDodges;
+      this.coopP2.rescues = pkt.coopSummary.p2.rescues;
+      this.coopP2.peakDps = pkt.coopSummary.p2.peakDps;
+    }
+    this.coopOverloadCount = pkt.coopSummary.overloadCount;
+    this.finishRun(pkt.victory);
   }
 }

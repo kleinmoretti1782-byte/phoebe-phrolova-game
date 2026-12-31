@@ -29,10 +29,10 @@ export class PostProcessLayer {
     }
   }
 
-  prepareBloomPass(viewW: number, viewH: number, quality: VfxQuality): CanvasRenderingContext2D | null {
+  prepareBloomPass(viewW: number, viewH: number, quality: VfxQuality, isMobile = false): CanvasRenderingContext2D | null {
     if (quality === 'performance') return null;
-    // 1/4 resolution for ultra (super soft natural bilinear halo), 1/5 for standard!
-    const scale = quality === 'ultra' ? 0.25 : 0.2;
+    // 1/6 resolution on mobile (smooth 60fps & cool battery!), 1/4 ultra / 1/5 standard on PC!
+    const scale = isMobile ? 1 / 6 : quality === 'ultra' ? 0.25 : 0.2;
     this.ensureSize(this.bloomCanvas, viewW * scale, viewH * scale);
     const bc = this.bloomCtx;
     bc.setTransform(scale, 0, 0, scale, 0, 0);

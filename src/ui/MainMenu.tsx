@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { BookOpen, Calendar, Check, Copy, Crown, GraduationCap, Play, Settings, Shuffle, Smile, Sparkles, Swords, Target, TowerControl } from 'lucide-react';
+import { BookOpen, Calendar, Check, Copy, Crown, GraduationCap, Play, Settings, Shuffle, Smile, Sparkles, Swords, Target, TowerControl, Users } from 'lucide-react';
 import { generateRandomSeed, getDailySeed } from '../engine/SeededRNG';
 import { computeDataBank } from '../game/GachaDataBank';
 import { DIFFICULTY_DEFS, type DifficultyId, type GameMode, type MetaSave } from '../game/types';
@@ -9,6 +9,7 @@ interface MainMenuProps {
   initialIsChallenge: boolean;
   metaSave: MetaSave;
   onStart: (seed: string, mode: GameMode, difficulty: DifficultyId) => void;
+  onOpenCoopLobby: () => void;
   onOpenHologramPrep: () => void;
   onOpenGacha: () => void;
   onOpenArmory: () => void;
@@ -28,6 +29,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
   initialIsChallenge,
   metaSave,
   onStart,
+  onOpenCoopLobby,
   onOpenHologramPrep,
   onOpenGacha,
   onOpenArmory,
@@ -58,7 +60,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
   };
 
   return (
-    <div className="pointer-events-auto absolute inset-0 z-20 flex flex-col items-center justify-between bg-gradient-to-b from-[#fff9ed]/68 via-[#eef6dc]/45 to-[#78af5c]/48 px-4 py-3">
+    <div className="pointer-events-auto safe-area-pad storybook-scroll absolute inset-0 z-20 flex flex-col items-center justify-between gap-2 overflow-y-auto bg-gradient-to-b from-[#fff9ed]/68 via-[#eef6dc]/45 to-[#78af5c]/48 py-2.5">
       {/* Top Status Bar */}
       <div className="relative z-10 flex w-full max-w-6xl shrink-0 flex-wrap items-center justify-between gap-2 pb-1">
         <div className="storybook-panel-sm flex flex-wrap items-center gap-2 rounded-full px-3.5 py-1.5 text-sm font-black whitespace-nowrap">
@@ -69,12 +71,22 @@ export const MainMenu: React.FC<MainMenuProps> = ({
           {metaSave.hologramBestStars > 0 && (
             <span className="rounded-full border border-ink bg-[#fde047] px-2 text-[10px]">👑 全息 {metaSave.hologramBestStars}★</span>
           )}
+          {(metaSave.coopHologramBestStars ?? 0) > 0 && (
+            <span className="rounded-full border border-ink bg-[#fbcfe8] px-2 text-[10px]">🤝 2P全息 {metaSave.coopHologramBestStars}★ ({metaSave.coopHologramBestTimeSec.toFixed(1)}s)</span>
+          )}
           {metaSave.towerBestFloor > 0 && (
             <span className="rounded-full border border-ink bg-[#e9d5ff] px-2 text-[10px]">🗼 深塔 {metaSave.towerBestFloor}层</span>
           )}
         </div>
 
         <div className="flex flex-wrap items-center justify-end gap-1.5">
+          <button
+            type="button"
+            onClick={onOpenCoopLobby}
+            className="storybook-btn flex min-h-[40px] items-center gap-1.5 whitespace-nowrap rounded-2xl bg-gradient-to-r from-[#4ade80] via-[#fef08a] to-[#f472b6] px-3.5 py-1.5 text-xs font-black text-ink ring-2 ring-ink"
+          >
+            <Users className="h-4 w-4 text-[#be123c]" />2P 联机共斗
+          </button>
           <button type="button" onClick={onOpenGacha} className="storybook-btn flex items-center gap-1 whitespace-nowrap rounded-2xl bg-gradient-to-r from-[#fef08a] to-[#fbcfe8] px-3 py-1.5 text-xs font-black">
             <Sparkles className="h-4 w-4 text-[#d97706]" />星声唤取{!metaSave.v31GiftClaimed ? '🎁' : ''}
           </button>
@@ -91,10 +103,10 @@ export const MainMenu: React.FC<MainMenuProps> = ({
         </div>
       </div>
 
-      {/* Main Card with Preserved Cover & 4 Modes */}
-      <div className="storybook-panel picnic-stripe animate-pop-in flex w-full max-w-6xl flex-col gap-4 rounded-[32px] p-4 md:p-5">
-        <div className="flex flex-col items-center gap-4 md:flex-row">
-          <div className="relative w-full max-w-[260px] shrink-0 overflow-hidden rounded-[22px] border-[3px] border-ink bg-white shadow-card-sm">
+      {/* Main Card with Preserved Cover & 4 Modes (compact & scrollable on phone landscape 667x375..932x430!) */}
+      <div className="storybook-panel picnic-stripe animate-pop-in flex w-full max-w-6xl shrink-0 flex-col gap-3 rounded-[28px] p-3.5 md:gap-4 md:rounded-[32px] md:p-5">
+        <div className="flex flex-col items-center gap-3 sm:flex-row md:gap-4">
+          <div className="relative w-full max-w-[180px] shrink-0 overflow-hidden rounded-[20px] border-[3px] border-ink bg-white shadow-card-sm md:max-w-[260px]">
             <img src="./assets/cover.jpg" alt="菲比啾比 & 弗诺诺" className="aspect-[4/3] w-full object-cover" />
             <div className="flex items-center justify-between border-t-2 border-ink bg-cream px-2.5 py-1 text-[10px] font-black text-ink-soft">
               <span>v3.1 圣光与终末的狂想曲</span>
@@ -130,6 +142,13 @@ export const MainMenu: React.FC<MainMenuProps> = ({
               </button>
               <button type="button" onClick={onStartTutorial} className="storybook-btn flex items-center gap-1 rounded-xl bg-gradient-to-r from-[#bbf7d0] to-[#4ade80] px-3 py-1 text-xs font-black text-[#14532d]">
                 <GraduationCap className="h-3.5 w-3.5" />新手教学{!metaSave.hasCompletedTutorial ? ' · 推荐!' : ''}
+              </button>
+              <button
+                type="button"
+                onClick={onOpenCoopLobby}
+                className="storybook-btn flex items-center gap-1 rounded-xl bg-gradient-to-r from-[#fbcfe8] to-[#fde047] px-3 py-1 text-xs font-black text-ink"
+              >
+                <Users className="h-3.5 w-3.5 text-[#be123c]" />2P 双人联机大厅
               </button>
             </div>
           </div>

@@ -14,8 +14,8 @@ export const PauseModal: React.FC<PauseModalProps> = ({
   onOpenSettings,
   onMenu,
 }) => (
-  <div className="pointer-events-auto absolute inset-0 z-30 flex items-center justify-center bg-[#3b2820]/45 p-4 backdrop-blur-sm">
-    <div className="storybook-panel flex w-full max-w-sm flex-col items-center gap-3 rounded-[28px] p-6 animate-pop-in">
+  <div className="pointer-events-auto absolute inset-0 z-30 flex items-center justify-center bg-[#3b2820]/76 p-3 sm:p-4">
+    <div className="storybook-panel storybook-scroll flex max-h-[92vh] w-full max-w-sm flex-col items-center gap-2.5 overflow-y-auto rounded-[28px] p-5 animate-pop-in sm:gap-3 sm:p-6">
       <h2 className="text-2xl font-black text-ink">中场休息中~</h2>
       <p className="text-xs font-bold text-ink-soft">趁现在补两口烤串，马上继续第4拍！</p>
 

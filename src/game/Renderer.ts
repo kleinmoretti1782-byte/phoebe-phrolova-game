@@ -1,4 +1,10 @@
 import type { LoadedAssets } from '../engine/AssetLoader';
+import {
+  mapBossEchoToActionId,
+  type ActionSpriteManager,
+  type BossActionPose,
+  type HeroActionPose,
+} from '../engine/ActionSpriteManager';
 import type { CameraDirector } from '../engine/CameraDirector';
 import type { ParticleSystem } from '../engine/ParticleSystem';
 import { PostProcessLayer } from '../engine/PostProcessLayer';
@@ -37,11 +43,46 @@ import type {
   Spotlight,
 } from './Entities';
 
+export interface CoopHeroRenderItem {
+  slot: 'p1' | 'p2';
+  isLocal: boolean;
+  char: CharacterId;
+  skinId: SkinId;
+  weaponId: WeaponId | null;
+  entity: CharacterEntity;
+  anim: SpriteAnimState;
+  actionPose: HeroActionPose;
+  facingLeft: boolean;
+  weaponSwing: number;
+  aimAngle: number;
+  hp: number;
+  maxHp: number;
+  stance: PhoebeStance;
+  reincarnation: boolean;
+  gliding: boolean;
+  stamina: number;
+  shieldActive: boolean;
+  grappleActive: boolean;
+  downedSec?: number;
+  rescueProgress?: number;
+  haloColor?: string;
+  trailColor?: string;
+}
+
 export interface RenderScene {
   timeSec: number;
   beatPulse: number;
   vfxQuality: VfxQuality;
+  isMobilePerf: boolean;
+  teammateVfxOpacity: number;
+  lockedTargetPos: { x: number; y: number; radius: number; isBoss: boolean } | null;
+  coopView?: {
+    localSlot: 'p1' | 'p2';
+    p1: CoopHeroRenderItem;
+    p2: CoopHeroRenderItem;
+  };
   vfx: VFXEngine;
+  actionSprites: ActionSpriteManager;
   camera: CameraDirector;
   biomeStage: BiomeStage;
   arenaRingRadius: number;
@@ -62,6 +103,11 @@ export interface RenderScene {
   phoebeStance: PhoebeStance;
   phoebeSkinId: SkinId;
   phoebeWeaponId: WeaponId | null;
+  phoebeActionPose: HeroActionPose;
+  phoebeFacingLeft: boolean;
+  phoebeWeaponSwing: number; // 0..1 active swing/charge animation
+  phoebeAimAngle: number;
+  phoebeShieldActive: boolean;
   phoebeHaloColor?: string;
   phoebeTrailColor?: string;
   phrolova: CharacterEntity;
@@ -69,6 +115,10 @@ export interface RenderScene {
   phrolovaReincarnation: boolean;
   phrolovaSkinId: SkinId;
   phrolovaWeaponId: WeaponId | null;
+  phrolovaActionPose: HeroActionPose;
+  phrolovaFacingLeft: boolean;
+  phrolovaWeaponSwing: number;
+  phrolovaAimAngle: number;
   phrolovaHaloColor?: string;
   phrolovaTrailColor?: string;
   phrolovaMaestroActive: boolean;
@@ -192,9 +242,9 @@ export class Renderer {
   }
 
   render(ctx: CanvasRenderingContext2D, scene: RenderScene, particles: ParticleSystem): void {
-    const { viewW, viewH, camX, camY, shakeX, shakeY, biomeStage, vfx, camera, beatPulse, vfxQuality } = scene;
+    const { viewW, viewH, camX, camY, shakeX, shakeY, biomeStage, vfx, camera, beatPulse, vfxQuality, isMobilePerf } = scene;
     const zoom = camera.zoom;
-    const bloomCtx = this.postProcess.prepareBloomPass(viewW, viewH, vfxQuality);
+    const bloomCtx = this.postProcess.prepareBloomPass(viewW, viewH, vfxQuality, isMobilePerf);
 
     ctx.save();
     ctx.fillStyle = biomeStage === 3 ? '#180d1b' : biomeStage === 2 ? '#4d3328' : '#85ba6a';
@@ -227,6 +277,36 @@ export class Renderer {
       if (bloomCtx) {
         vfx.drawCrimsonOperaStage(bloomCtx, camX, camY, viewW, viewH, scene.timeSec, beatPulse, vfx.curtainOpen * 0.85, true);
       }
+    }
+
+    // VFX 3.0 Persistent Ground Decals (glass cracks, burnt staves, scattered lily petals, craters)
+    vfx.renderGroundDecals(ctx);
+
+    // Mobile Smart Soft Lock-On Star Ring beneath locked enemy!
+    if (scene.lockedTargetPos) {
+      const lt = scene.lockedTargetPos;
+      const r = (lt.isBoss ? 56 : Math.max(30, lt.radius + 14)) + Math.sin(scene.timeSec * 8) * 3;
+      ctx.save();
+      ctx.translate(lt.x, lt.y + 8);
+      ctx.scale(1, 0.48);
+      ctx.rotate(scene.timeSec * 1.6);
+      ctx.strokeStyle = 'rgba(253, 224, 71, 0.85)';
+      ctx.lineWidth = 3.5;
+      ctx.setLineDash([12, 8]);
+      ctx.beginPath();
+      ctx.arc(0, 0, r, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.72)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      for (let k = 0; k < 4; k++) {
+        const a = (k * Math.PI) / 2;
+        ctx.moveTo(Math.cos(a) * (r - 10), Math.sin(a) * (r - 10));
+        ctx.lineTo(Math.cos(a) * (r + 12), Math.sin(a) * (r + 12));
+      }
+      ctx.stroke();
+      ctx.restore();
     }
 
     // Picnic boost pads
@@ -461,6 +541,26 @@ export class Renderer {
         ctx.rotate(scene.timeSec * 2.5);
         ctx.strokeStyle = '#c084fc';
         ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(0, 0, z.radius * (0.45 + 0.55 * lr), 0, Math.PI * 1.4);
+        ctx.stroke();
+        ctx.restore();
+      } else if (z.kind === 'music_bud') {
+        const pulse = 1 + (1 - lr) * 0.45;
+        ctx.translate(z.x, z.y);
+        ctx.scale(pulse, pulse);
+        ctx.fillStyle = `rgba(255,42,85,${0.32 + (1 - lr) * 0.42})`;
+        ctx.strokeStyle = '#fde047';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(0, 0, z.radius * 0.34, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#fff';
+        ctx.font = 'bold 20px Georgia, serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('♪', 0, 0);
         ctx.setLineDash([22, 16]);
         ctx.beginPath();
         ctx.arc(0, 0, z.radius * 0.88, 0, Math.PI * 2);
@@ -549,17 +649,41 @@ export class Renderer {
       ctx.restore();
     }
 
-    // Floating bond line between active leader & partner
-    ctx.save();
-    ctx.strokeStyle = 'rgba(253, 224, 71, 0.38)';
-    ctx.lineWidth = 3;
-    ctx.setLineDash([8, 8]);
-    ctx.beginPath();
-    ctx.moveTo(scene.phoebe.x, scene.phoebe.y - 16);
-    ctx.lineTo(scene.phrolova.x, scene.phrolova.y - 16);
-    ctx.stroke();
-    ctx.setLineDash([]);
-    ctx.restore();
+    // Floating bond line between active leader & partner (1P) OR Dual Resonance Light Tether when 2P are close!
+    if (!scene.coopView) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(253, 224, 71, 0.38)';
+      ctx.lineWidth = 3;
+      ctx.setLineDash([8, 8]);
+      ctx.beginPath();
+      ctx.moveTo(scene.phoebe.x, scene.phoebe.y - 16);
+      ctx.lineTo(scene.phrolova.x, scene.phrolova.y - 16);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+    } else {
+      const p1 = scene.coopView.p1;
+      const p2 = scene.coopView.p2;
+      const d = Math.hypot(p1.entity.x - p2.entity.x, p1.entity.y - p2.entity.y);
+      if (d <= 340 && (p1.downedSec ?? 0) <= 0 && (p2.downedSec ?? 0) <= 0) {
+        const alpha = Math.max(0.18, (1 - d / 340) * 0.72);
+        const mx = (p1.entity.x + p2.entity.x) * 0.5;
+        const my = (p1.entity.y + p2.entity.y) * 0.5 - 24 + Math.sin(scene.timeSec * 8) * 9;
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        const grad = ctx.createLinearGradient(p1.entity.x, p1.entity.y - 20, p2.entity.x, p2.entity.y - 20);
+        grad.addColorStop(0, '#fde047');
+        grad.addColorStop(0.5, '#f472b6');
+        grad.addColorStop(1, '#38bdf8');
+        ctx.strokeStyle = grad;
+        ctx.lineWidth = 3.5 + beatPulse * 2;
+        ctx.beginPath();
+        ctx.moveTo(p1.entity.x, p1.entity.y - 20);
+        ctx.quadraticCurveTo(mx, my, p2.entity.x, p2.entity.y - 20);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
 
     // Absorbable Floating Echo Drops (`[F] 吸收声骸` with proximity glow!)
     for (const d of scene.echoDrops) {
@@ -596,11 +720,11 @@ export class Renderer {
     }
     for (const e of scene.enemies) {
       if (e.x < camX - 120 || e.x > camX + viewW + 120 || e.y < camY - 120 || e.y > camY + viewH + 120) continue;
-      list.push({ y: e.y, fn: () => this.drawEchoEnemy(ctx, e, scene.timeSec, vfx, scene.showParryPrompt) });
+      list.push({ y: e.y, fn: () => this.drawEchoEnemy(ctx, e, scene.timeSec, vfx, scene.showParryPrompt, scene.actionSprites) });
     }
     if (scene.boss) {
       const b = scene.boss;
-      list.push({ y: b.y, fn: () => this.drawEchoEnemy(ctx, b, scene.timeSec, vfx, scene.showParryPrompt) });
+      list.push({ y: b.y, fn: () => this.drawEchoEnemy(ctx, b, scene.timeSec, vfx, scene.showParryPrompt, scene.actionSprites) });
     }
     if (scene.hecatePhantom) {
       const h = scene.hecatePhantom;
@@ -613,15 +737,27 @@ export class Renderer {
         list.push({ y: subR.y - 20, fn: () => this.drawHecatePhantom(ctx, subR, scene.timeSec, vfx, 0.6) });
       }
     }
-    list.push({ y: scene.phoebe.y, fn: () => this.drawHero(ctx, 'phoebe', scene.phoebe, scene.phoebeAnim, scene) });
-    list.push({ y: scene.phrolova.y, fn: () => this.drawHero(ctx, 'phrolova', scene.phrolova, scene.phrolovaAnim, scene) });
+    if (scene.coopView) {
+      const { p1, p2 } = scene.coopView;
+      list.push({ y: p1.entity.y, fn: () => this.drawCoopHero(ctx, p1, scene) });
+      list.push({ y: p2.entity.y, fn: () => this.drawCoopHero(ctx, p2, scene) });
+    } else {
+      list.push({ y: scene.phoebe.y, fn: () => this.drawHero(ctx, 'phoebe', scene.phoebe, scene.phoebeAnim, scene) });
+      list.push({ y: scene.phrolova.y, fn: () => this.drawHero(ctx, 'phrolova', scene.phrolova, scene.phrolovaAnim, scene) });
+    }
     list.sort((a, b) => a.y - b.y);
     for (const item of list) item.fn();
 
     // Bloom-layer glow halos for heroes, Frazzle starbursts, and yellow-white parry rings!
     if (bloomCtx) {
-      vfx.drawHeroOrbitalHalo(bloomCtx, scene.phoebe.x, scene.phoebe.y, 'phoebe', scene.phoebeStance, false, scene.timeSec, beatPulse, true, scene.phoebeHaloColor);
-      vfx.drawHeroOrbitalHalo(bloomCtx, scene.phrolova.x, scene.phrolova.y, 'phrolova', 'none', scene.phrolovaReincarnation, scene.timeSec, beatPulse, true, scene.phrolovaHaloColor);
+      if (scene.coopView) {
+        const { p1, p2 } = scene.coopView;
+        vfx.drawHeroOrbitalHalo(bloomCtx, p1.entity.x, p1.entity.y, p1.char, p1.stance, p1.reincarnation, scene.timeSec, beatPulse, true, p1.haloColor);
+        vfx.drawHeroOrbitalHalo(bloomCtx, p2.entity.x, p2.entity.y, p2.char, p2.stance, p2.reincarnation, scene.timeSec, beatPulse, true, p2.haloColor);
+      } else {
+        vfx.drawHeroOrbitalHalo(bloomCtx, scene.phoebe.x, scene.phoebe.y, 'phoebe', scene.phoebeStance, false, scene.timeSec, beatPulse, true, scene.phoebeHaloColor);
+        vfx.drawHeroOrbitalHalo(bloomCtx, scene.phrolova.x, scene.phrolova.y, 'phrolova', 'none', scene.phrolovaReincarnation, scene.timeSec, beatPulse, true, scene.phrolovaHaloColor);
+      }
       const drawEnemyBloom = (e: EchoEnemyEntity) => {
         if (e.x < camX - 100 || e.x > camX + viewW + 100 || e.y < camY - 100 || e.y > camY + viewH + 100) return;
         if (e.frazzleStacks > 0) vfx.drawFrazzleStarburst(bloomCtx, e.x, e.y, e.frazzleStacks, scene.timeSec, true);
@@ -642,28 +778,35 @@ export class Renderer {
       }
     }
 
-    // World-space VFX 2.0 (Stained Dome, Spider Lilies, Echo Q Projections, Ribbons, Rifts, Pillars!)
-    vfx.renderWorldVFX(ctx, this.assets, scene.timeSec, false);
-    if (bloomCtx) vfx.renderWorldVFX(bloomCtx, this.assets, scene.timeSec, true);
+    // World-space VFX 3.0 (Stained Dome, Spider Lilies, Echo Q Projections, 3-layer Ribbons, Swords, Requiem Cross!)
+    vfx.renderWorldVFX(ctx, this.assets, scene.timeSec, false, scene.actionSprites);
+    if (bloomCtx) vfx.renderWorldVFX(bloomCtx, this.assets, scene.timeSec, true, scene.actionSprites);
 
-    // Lasers & Projectiles (echoed to bloom layer!)
+    // 3-Layer Anime Lasers & Projectiles (echoed to bloom layer, respecting teammateVfxOpacity!)
     for (const l of scene.lasers) {
+      const a = Math.max(0, l.life / l.maxLife);
       ctx.save();
-      ctx.globalAlpha = Math.max(0, l.life / l.maxLife);
-      ctx.strokeStyle = l.color;
-      ctx.lineWidth = l.width;
+      ctx.globalAlpha = a;
       ctx.lineCap = 'round';
+      // Layer 1: Dark comic edge outline
+      ctx.strokeStyle = l.owner === 'friendly' ? '#2e1024' : '#3a0414';
+      ctx.lineWidth = l.width * 1.28;
       ctx.beginPath();
       ctx.moveTo(l.x1, l.y1);
       ctx.lineTo(l.x2, l.y2);
       ctx.stroke();
-      ctx.strokeStyle = '#fff';
-      ctx.lineWidth = Math.max(2, l.width * 0.35);
+      // Layer 2: Theme color stream
+      ctx.strokeStyle = l.color;
+      ctx.lineWidth = l.width * 0.88;
+      ctx.stroke();
+      // Layer 3: Blazing white core
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = Math.max(2, l.width * 0.3);
       ctx.stroke();
       ctx.restore();
       if (bloomCtx) {
         bloomCtx.save();
-        bloomCtx.globalAlpha = Math.max(0, l.life / l.maxLife);
+        bloomCtx.globalAlpha = a;
         bloomCtx.strokeStyle = l.color;
         bloomCtx.lineWidth = l.width * 2.2;
         bloomCtx.lineCap = 'round';
@@ -674,7 +817,7 @@ export class Renderer {
         bloomCtx.restore();
       }
     }
-    this.drawProjectiles(ctx, scene.projectiles, camX, camY, viewW, viewH, scene.timeSec);
+    this.drawProjectiles(ctx, scene.projectiles, camX, camY, viewW, viewH, scene.timeSec, scene.leaderId, scene.teammateVfxOpacity, scene.coopView?.localSlot);
     if (bloomCtx) this.drawProjectilesBloom(bloomCtx, scene.projectiles, camX, camY, viewW, viewH);
 
     particles.render(ctx);
@@ -682,7 +825,9 @@ export class Renderer {
 
     // Overhead emote bubbles
     for (const bub of scene.overheadBubbles) {
-      const target = bub.character === 'phoebe' ? scene.phoebe : scene.phrolova;
+      const target = scene.coopView
+        ? (bub.coopSlot === 'p2' ? scene.coopView.p2.entity : scene.coopView.p1.entity)
+        : (bub.character === 'phoebe' ? scene.phoebe : scene.phrolova);
       ctx.save();
       ctx.translate(target.x, target.y - 122);
       ctx.fillStyle = '#fffcf4';
@@ -717,8 +862,8 @@ export class Renderer {
       ctx.restore();
     }
 
-    // Screen-space VFX 2.0 Overlays (Opera Curtains, Shatter Cracks, Liberation Cut-ins!)
-    vfx.renderScreenOverlays(ctx, this.assets, viewW, viewH);
+    // Screen-space VFX 3.0 Overlays (Opera Curtains, Shatter Cracks, Single & Dual Cut-ins!)
+    vfx.renderScreenOverlays(ctx, this.assets, viewW, viewH, scene.actionSprites);
 
     // Chromatic Aberration Tear pulse
     const chroma = camera.getActiveChroma();
@@ -729,8 +874,11 @@ export class Renderer {
     // Impact Frames, Comic Speed Lines, Screen-Space Ripples & Beat Edge Pulse
     this.postProcess.renderImpactAndRipples(ctx, camera, viewW, viewH, beatPulse, vfx.curtainOpen > 0.2);
 
-    // Offscreen pointer arrows (Boss / Red-120 / Shiny!)
-    if (scene.isPlaying) this.drawOffscreenPointers(ctx, scene);
+    // Offscreen pointer arrows (Boss / Red-120 / Shiny + 2P Co-op Teammate!)
+    if (scene.isPlaying) {
+      this.drawOffscreenPointers(ctx, scene);
+      if (scene.coopView) this.drawCoopTeammatePointer(ctx, scene);
+    }
   }
 
   private drawEchoDrop(ctx: CanvasRenderingContext2D, d: FloatingEchoDrop, timeSec: number, heroX: number, heroY: number): void {
@@ -828,7 +976,14 @@ export class Renderer {
     ctx.restore();
   }
 
-  private drawEchoEnemy(ctx: CanvasRenderingContext2D, e: EchoEnemyEntity, timeSec: number, vfx: VFXEngine, showParryPrompt = false): void {
+  private drawEchoEnemy(
+    ctx: CanvasRenderingContext2D,
+    e: EchoEnemyEntity,
+    timeSec: number,
+    vfx: VFXEngine,
+    showParryPrompt = false,
+    actionSprites?: ActionSpriteManager
+  ): void {
     // Disguised Chest Mimic looks like a glowing golden treasure box until close!
     if (e.mimicDisguised) {
       ctx.save();
@@ -847,16 +1002,19 @@ export class Renderer {
       return;
     }
 
-    const drawSize = e.isBoss ? 156 : e.isRed120 ? 116 : e.isElite ? 104 : 74;
-    const bob = e.staggerTimer > 0 ? 10 : Math.sin(timeSec * 6 + e.wobblePhase) * 4;
+    const drawSize = e.isBoss ? 186 : e.isRed120 ? 116 : e.isElite ? 104 : 74;
+    const elev = e.isBoss && e.staggerTimer <= 0 ? Math.max(0, 14 + Math.sin(timeSec * 3.2 + e.wobblePhase) * 9) : 0;
+    const bob = e.staggerTimer > 0 ? 12 : -elev + Math.sin(timeSec * 6 + e.wobblePhase) * 3;
+    const shScale = Math.max(0.55, 1 - elev / 110);
+    const shAlpha = Math.max(0.14, 0.29 - elev / 260);
 
     ctx.save();
     ctx.translate(e.x, e.y);
 
-    // Shadow
-    ctx.fillStyle = 'rgba(0,0,0,0.28)';
+    // 2.5D Elevation-reactive Shadow
+    ctx.fillStyle = `rgba(0,0,0,${shAlpha.toFixed(2)})`;
     ctx.beginPath();
-    ctx.ellipse(0, 10, drawSize * 0.36, drawSize * 0.16, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, 12, drawSize * 0.36 * shScale, drawSize * 0.15 * shScale, 0, 0, Math.PI * 2);
     ctx.fill();
 
     // Lv.120 Red-Name dark crimson lightning aura (pre-baked glow sprite, zero shadowBlur!)
@@ -933,12 +1091,26 @@ export class Renderer {
       ctx.restore();
     }
 
-    // Draw Echo Sprite PNG! (Zero ctx.filter — uses pre-baked element glow sprites!)
-    const img = this.assets.echoes[e.echoId];
+    // Draw Echo Sprite PNG OR v3.2 4-Pose Hand-Painted Boss Action Frame!
+    const bossActionId = e.isBoss ? mapBossEchoToActionId(e.echoId) : null;
+    let bossPose: BossActionPose = 'idle';
+    if (e.isBoss) {
+      if (e.staggerTimer > 0) bossPose = 'broken';
+      else if (e.hp <= e.maxHp * 0.3 || e.phase >= 2) bossPose = 'phase2';
+      else if (e.parryWindowTimer > 0 || e.laserActive || e.aiState === 'attack' || e.aiState === 'windup') bossPose = 'attack';
+    }
+    const img = (bossActionId && actionSprites?.getBossFrame(bossActionId, bossPose)) || this.assets.echoes[e.echoId];
+    // Boss phase2 raging aura + electric arcs / broken crystal tremor
+    if (e.isBoss && bossPose === 'phase2') {
+      vfx.drawGlow(ctx, e.echoId === 'sentry_construct' ? 'cyan' : e.echoId === 'dragon_of_dirge' ? 'orange' : 'crimson', 0, -drawSize * 0.44, drawSize * 0.72, 0.56);
+    }
+    const brokenTremorX = e.isBoss && bossPose === 'broken' ? Math.sin(timeSec * 48) * 3 : 0;
+    const bossW = drawSize * (img.width >= img.height ? 1 : img.width / Math.max(1, img.height));
+    const bossH = drawSize * (img.height > img.width ? 1 : img.height / Math.max(1, img.width));
     ctx.save();
-    ctx.translate(0, bob);
+    ctx.translate(brokenTremorX, bob);
     if (e.staggerTimer > 0) {
-      ctx.scale(1.12, 0.78);
+      ctx.scale(1.1, 0.82);
     }
     if (e.echoId === 'prism' && e.prismElement) {
       vfx.drawGlow(ctx, e.prismElement === 'spectro' ? 'gold' : 'purple', 0, -drawSize * 0.42, drawSize * 0.65, 0.7);
@@ -946,7 +1118,7 @@ export class Renderer {
     if (e.freezeTimer > 0) {
       vfx.drawGlow(ctx, 'cyan', 0, -drawSize * 0.42, drawSize * 0.62, 0.65);
     }
-    ctx.drawImage(img, -drawSize / 2, -drawSize + 14, drawSize, drawSize);
+    ctx.drawImage(img, -bossW / 2, -bossH + 14, bossW, bossH);
     if (e.freezeTimer > 0) {
       ctx.fillStyle = 'rgba(125,211,252,0.32)';
       ctx.beginPath();
@@ -1069,33 +1241,66 @@ export class Renderer {
     scene: RenderScene
   ): void {
     const isLeader = scene.leaderId === char;
-    const spSet = this.assets.sprites[char];
     const skinId = char === 'phoebe' ? scene.phoebeSkinId : scene.phrolovaSkinId;
-    const isDefaultSkin = skinId === 'phoebe_default' || skinId === 'phrolova_default';
-    const skinImg = isDefaultSkin ? null : this.assets.skins[skinId];
-    const targetH = isLeader ? 108 : 92;
+    const pose: HeroActionPose = char === 'phoebe' ? scene.phoebeActionPose : scene.phrolovaActionPose;
+    const facingLeft = char === 'phoebe' ? scene.phoebeFacingLeft : scene.phrolovaFacingLeft;
+    const haloColor = (char === 'phoebe' ? scene.phoebeHaloColor : scene.phrolovaHaloColor) ?? '#fde047';
+    const wSwing = char === 'phoebe' ? scene.phoebeWeaponSwing : scene.phrolovaWeaponSwing;
+    const aimAngle = char === 'phoebe' ? scene.phoebeAimAngle : scene.phrolovaAimAngle;
+    const teammateAlpha = isLeader ? 1 : Math.max(0.2, Math.min(1, scene.teammateVfxOpacity));
 
+    // ZERO-FLASHBACK IRON RULE: ALWAYS fetch frame from THIS EXACT `skinId`!
+    // Never fall back to `default` sprites for any non-default skin!
+    const poseImg = scene.actionSprites.getHeroFrame(skinId, pose);
+    const sameSkinStatic = this.assets.skins[skinId];
+    const activeImg = poseImg ?? sameSkinStatic;
+    const targetH = isLeader ? 122 : 102;
+
+    // Afterimages reuse the exact same worn skin image (zero flashback!)
     for (const a of entity.afterimages) {
-      const sp = spSet[a.view];
-      const dw = targetH * (sp.width / sp.height);
+      const dw = targetH * (activeImg.width / Math.max(1, activeImg.height));
       ctx.save();
-      ctx.globalAlpha = Math.max(0, a.life * 0.45);
+      ctx.globalAlpha = Math.max(0, a.life * 0.36 * teammateAlpha);
       ctx.translate(a.x, a.y + 12);
       if (a.flipX) ctx.scale(-1, 1);
-      ctx.drawImage(sp, -dw / 2, -targetH, dw, targetH);
+      ctx.drawImage(activeImg, -dw / 2, -targetH, dw, targetH);
       ctx.restore();
     }
+
+    const hoverOff =
+      char === 'phoebe' && scene.phoebeGliding ? -22 + Math.sin(scene.timeSec * 12) * 3.5 :
+      isLeader && scene.grappleState ? -26 : 0;
+    const elev = Math.max(0, -hoverOff);
+    const shScale = Math.max(0.45, 1 - elev / 115);
+    const shAlpha = Math.max(0.11, 0.28 - elev / 300);
 
     ctx.save();
     ctx.translate(entity.x, entity.y);
 
-    // Shadow
-    ctx.fillStyle = 'rgba(0,0,0,0.25)';
+    // 2.5D Elevation-reactive Soft Ground Shadow
+    ctx.fillStyle = `rgba(0,0,0,${shAlpha.toFixed(2)})`;
     ctx.beginPath();
-    ctx.ellipse(0, 12, isLeader ? 26 : 21, 10, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, 12, (isLeader ? 29 : 23) * shScale, 11 * shScale, 0, 0, Math.PI * 2);
     ctx.fill();
 
+    // Per-skin Rim Glow aura (pre-baked glow sprite, teammate VFX opacity respected!)
+    ctx.save();
+    ctx.globalAlpha = teammateAlpha;
+    scene.vfx.drawGlow(
+      ctx,
+      char === 'phoebe'
+        ? (skinId === 'phoebe_starry_concerto' ? 'cyan' : 'gold')
+        : (skinId === 'phrolova_white_symphony' ? 'white' : skinId === 'phrolova_night_shadow' ? 'crimson' : 'purple'),
+      0,
+      -42 + hoverOff,
+      isLeader ? 58 : 44,
+      0.34
+    );
+    ctx.restore();
+
     // 3D tilted orbital starlight / musical rune halo!
+    ctx.save();
+    ctx.globalAlpha = teammateAlpha;
     scene.vfx.drawHeroOrbitalHalo(
       ctx,
       0,
@@ -1106,8 +1311,9 @@ export class Renderer {
       scene.timeSec,
       scene.beatPulse,
       false,
-      char === 'phoebe' ? scene.phoebeHaloColor : scene.phrolovaHaloColor
+      haloColor
     );
+    ctx.restore();
     if (isLeader) {
       ctx.strokeStyle = 'rgba(255,255,255,0.75)';
       ctx.lineWidth = 2;
@@ -1116,9 +1322,7 @@ export class Renderer {
       ctx.stroke();
     }
 
-    const hoverOff = char === 'phoebe' && scene.phoebeGliding ? -16 + Math.sin(scene.timeSec * 12) * 3 : 0;
     if (char === 'phoebe' && scene.phoebeGliding) {
-      // Glowing flying golden broom-staff under Phoebe!
       ctx.save();
       ctx.translate(0, hoverOff + 6);
       ctx.strokeStyle = scene.phoebeTrailColor ?? '#fde047';
@@ -1133,6 +1337,27 @@ export class Renderer {
       ctx.stroke();
       ctx.restore();
       scene.vfx.drawGlow(ctx, 'gold', 0, hoverOff + 4, 46, 0.75);
+    }
+
+    // Phoebe RMB 【圣祷 · 穹顶棱镜壁垒】 Golden Hexagonal Dome Shield!
+    if (char === 'phoebe' && scene.phoebeShieldActive) {
+      ctx.save();
+      ctx.translate(0, -40 + hoverOff);
+      ctx.rotate(scene.timeSec * 0.65);
+      ctx.fillStyle = 'rgba(254, 240, 138, 0.16)';
+      ctx.strokeStyle = '#fde047';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      for (let i = 0; i < 6; i++) {
+        const a = (i / 6) * Math.PI * 2;
+        const r = 68 + Math.sin(scene.timeSec * 10 + i) * 2.5;
+        if (i === 0) ctx.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+        else ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
     }
 
     // 【大草帽绝对领域】golden protective shield ring when ready!
@@ -1163,36 +1388,267 @@ export class Renderer {
       ctx.restore();
     }
 
+    // 2.5D physical velocity forward lean + breathing + squash & stretch
+    const leanRad = Math.max(-0.14, Math.min(0.14, entity.vx / 2600));
     if (entity.invulnTimer > 0 && Math.floor(scene.timeSec * 18) % 2 === 0) ctx.globalAlpha = 0.65;
     ctx.translate(0, 12 + anim.hopY + hoverOff);
-    ctx.rotate(anim.tiltRad);
-    ctx.scale(anim.flipX ? -anim.scaleX : anim.scaleX, anim.scaleY);
+    ctx.rotate(anim.tiltRad * 0.45 + leanRad);
+    ctx.scale(facingLeft ? -anim.scaleX : anim.scaleX, anim.scaleY);
 
-    const sp = skinImg ?? spSet[anim.view];
-    const dw = targetH * (sp.width / Math.max(1, sp.height));
-    ctx.drawImage(sp, -dw / 2, -targetH, dw, targetH);
+    const drawAspect = activeImg.width / Math.max(1, activeImg.height);
+    const dw = Math.min(targetH * 1.45, targetH * drawAspect);
+    const dh = dw / Math.max(0.25, drawAspect);
+    ctx.drawImage(activeImg, -dw / 2, -dh, dw, dh);
     ctx.restore();
 
-    // Floating Mini Weapon Icon gently bobbing beside hero!
+    // Dynamic Weapon Choreography (orbits / swings forward along aimAngle on attacks & skills!)
     const wid = char === 'phoebe' ? scene.phoebeWeaponId : scene.phrolovaWeaponId;
     if (wid) {
       const wImg = this.assets.weapons[wid];
       const wDef = WEAPON_CATALOG[wid];
-      const wx = entity.x + (char === 'phoebe' ? -42 : 42);
-      const wy = entity.y - 52 + hoverOff + Math.sin(scene.timeSec * 3.8 + (char === 'phoebe' ? 0 : 1.7)) * 6;
-      scene.vfx.drawGlow(ctx, wDef.rarity === 5 ? 'gold' : 'cyan', wx, wy, 24, 0.55);
+      const swingAng = wSwing > 0
+        ? aimAngle + Math.sin((1 - wSwing) * Math.PI * 1.35) * 1.05 - 0.35
+        : (char === 'phoebe' ? Math.PI : 0);
+      const orbitR = wSwing > 0 ? 52 + wSwing * 18 : 42;
+      const wx = entity.x + Math.cos(swingAng) * orbitR;
+      const wy = entity.y - 48 + hoverOff + Math.sin(swingAng) * orbitR * 0.45 + (wSwing > 0 ? 0 : Math.sin(scene.timeSec * 3.8 + (char === 'phoebe' ? 0 : 1.7)) * 6);
       ctx.save();
+      ctx.globalAlpha = teammateAlpha;
+      scene.vfx.drawGlow(ctx, wDef.rarity === 5 ? 'gold' : 'cyan', wx, wy, wSwing > 0 ? 34 : 24, wSwing > 0 ? 0.85 : 0.52);
+      if (wSwing > 0.1) {
+        ctx.strokeStyle = wDef.rarity === 5 ? '#fde047' : '#7dd3fc';
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.arc(entity.x, entity.y - 42 + hoverOff, orbitR + 8, aimAngle - 0.7, aimAngle + 0.7);
+        ctx.stroke();
+      }
       ctx.translate(wx, wy);
-      ctx.rotate(Math.sin(scene.timeSec * 2.1) * 0.14);
-      ctx.drawImage(wImg, -19, -19, 38, 38);
+      ctx.rotate(wSwing > 0 ? aimAngle + 0.4 : Math.sin(scene.timeSec * 2.1) * 0.14);
+      const ws = wSwing > 0 ? 48 : 38;
+      ctx.drawImage(wImg, -ws / 2, -ws / 2, ws, ws);
       ctx.restore();
     }
   }
 
-  private drawProjectiles(ctx: CanvasRenderingContext2D, projs: ProjectileEntity[], camX: number, camY: number, viewW: number, viewH: number, timeSec: number): void {
+  private drawCoopHero(ctx: CanvasRenderingContext2D, item: CoopHeroRenderItem, scene: RenderScene): void {
+    const { char, skinId, weaponId, entity, anim, actionPose, facingLeft, weaponSwing, aimAngle, isLocal, slot } = item;
+    const teammateAlpha = isLocal ? 1 : Math.max(0.2, Math.min(1, scene.teammateVfxOpacity));
+    const haloColor = item.haloColor ?? (slot === 'p1' ? '#38bdf8' : '#ff2a55');
+
+    // ZERO-FLASHBACK: strictly fetch action frame for THIS player's exact equipped skinId!
+    const poseImg = scene.actionSprites.getHeroFrame(skinId, actionPose);
+    const activeImg = poseImg ?? this.assets.skins[skinId];
+    const targetH = isLocal ? 122 : 114;
+
+    for (const a of entity.afterimages) {
+      const dw = targetH * (activeImg.width / Math.max(1, activeImg.height));
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, a.life * 0.36 * teammateAlpha);
+      ctx.translate(a.x, a.y + 12);
+      if (a.flipX) ctx.scale(-1, 1);
+      ctx.drawImage(activeImg, -dw / 2, -targetH, dw, targetH);
+      ctx.restore();
+    }
+
+    const hoverOff =
+      char === 'phoebe' && item.gliding ? -22 + Math.sin(scene.timeSec * 12) * 3.5 :
+      item.grappleActive ? -26 : 0;
+    const elev = Math.max(0, -hoverOff);
+    const shScale = Math.max(0.45, 1 - elev / 115);
+    const shAlpha = Math.max(0.11, 0.28 - elev / 300);
+
+    ctx.save();
+    ctx.translate(entity.x, entity.y);
+
+    // Shadow
+    ctx.fillStyle = `rgba(0,0,0,${shAlpha.toFixed(2)})`;
+    ctx.beginPath();
+    ctx.ellipse(0, 12, 28 * shScale, 11 * shScale, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Distinct P1 (Cyan-Gold) vs P2 (Crimson-Violet) Foot Locator Ring!
+    ctx.save();
+    ctx.strokeStyle = slot === 'p1' ? '#38bdf8' : '#ff2a55';
+    ctx.lineWidth = isLocal ? 3.5 : 2.5;
+    ctx.beginPath();
+    ctx.ellipse(0, 12, 42, 18, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.strokeStyle = slot === 'p1' ? '#fde047' : '#c084fc';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([7, 6]);
+    ctx.beginPath();
+    ctx.ellipse(0, 12, 48, 21, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
+
+    // Rim Glow & Orbital Halo scaled by teammateVfxOpacity
+    ctx.save();
+    ctx.globalAlpha = teammateAlpha;
+    scene.vfx.drawGlow(ctx, slot === 'p1' ? 'cyan' : 'crimson', 0, -42 + hoverOff, 54, 0.34);
+    scene.vfx.drawHeroOrbitalHalo(ctx, 0, 0, char, item.stance, item.reincarnation, scene.timeSec, scene.beatPulse, false, haloColor);
+    ctx.restore();
+
+    if (char === 'phoebe' && item.gliding) {
+      ctx.save();
+      ctx.globalAlpha = teammateAlpha;
+      ctx.translate(0, hoverOff + 6);
+      ctx.strokeStyle = item.trailColor ?? '#fde047';
+      ctx.lineWidth = 7;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(-42, 4);
+      ctx.lineTo(42, -4);
+      ctx.stroke();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    if (char === 'phoebe' && item.shieldActive) {
+      ctx.save();
+      ctx.globalAlpha = teammateAlpha;
+      ctx.translate(0, -40 + hoverOff);
+      ctx.rotate(scene.timeSec * 0.65);
+      ctx.fillStyle = 'rgba(254, 240, 138, 0.16)';
+      ctx.strokeStyle = '#fde047';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      for (let i = 0; i < 6; i++) {
+        const a = (i / 6) * Math.PI * 2;
+        const r = 68 + Math.sin(scene.timeSec * 10 + i) * 2.5;
+        if (i === 0) ctx.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+        else ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Overhead P1 / P2 Tag + Mini Teammate HP Bar + Downed 15s Ring & 2.5s Rescue Bar!
+    const downedSec = item.downedSec ?? 0;
+    const rescueProg = item.rescueProgress ?? 0;
+    if (downedSec > 0) {
+      const ratio = Math.max(0, Math.min(1, downedSec / 15));
+      ctx.save();
+      ctx.strokeStyle = 'rgba(220,38,38,0.35)';
+      ctx.lineWidth = 7;
+      ctx.beginPath();
+      ctx.arc(0, 4, 42, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.strokeStyle = '#ef4444';
+      ctx.lineWidth = 6;
+      ctx.beginPath();
+      ctx.arc(0, 4, 42, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * ratio);
+      ctx.stroke();
+      if (rescueProg > 0.01) {
+        ctx.strokeStyle = '#4ade80';
+        ctx.lineWidth = 6;
+        ctx.beginPath();
+        ctx.arc(0, 4, 51, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.min(1, rescueProg));
+        ctx.stroke();
+      }
+      const promptY = -targetH - 28;
+      ctx.fillStyle = '#991b1b';
+      ctx.strokeStyle = '#fde047';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.roundRect(-54, promptY - 12, 108, 22, 11);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '900 11px "PingFang SC", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(isLocal ? `濒死 ${downedSec.toFixed(1)}s` : `[F] 长按救援 ${downedSec.toFixed(0)}s`, 0, promptY - 1);
+      if (rescueProg > 0.01) {
+        ctx.fillStyle = 'rgba(0,0,0,0.75)';
+        ctx.beginPath();
+        ctx.roundRect(-44, promptY + 13, 88, 8, 4);
+        ctx.fill();
+        ctx.fillStyle = '#4ade80';
+        ctx.beginPath();
+        ctx.roundRect(-43, promptY + 14, Math.max(4, 86 * Math.min(1, rescueProg)), 6, 3);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    const tagY = -targetH + 2 + hoverOff;
+    ctx.save();
+    ctx.fillStyle = downedSec > 0 ? '#dc2626' : slot === 'p1' ? '#0284c7' : '#be123c';
+    ctx.strokeStyle = slot === 'p1' ? '#fde047' : '#fbcfe8';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.roundRect(-17, tagY - 18, 34, 16, 8);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '900 10px "PingFang SC", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(slot === 'p1' ? 'P1' : 'P2', 0, tagY - 10);
+    if (!isLocal) {
+      ctx.fillStyle = 'rgba(0,0,0,0.65)';
+      ctx.fillRect(-22, tagY, 44, 5);
+      ctx.fillStyle = downedSec > 0 ? '#ef4444' : '#4ade80';
+      ctx.fillRect(-21, tagY + 1, 42 * Math.max(0, Math.min(1, item.hp / Math.max(1, item.maxHp))), 3);
+    }
+    ctx.restore();
+
+    const leanRad = downedSec > 0 ? Math.sin(scene.timeSec * 6) * 0.14 : Math.max(-0.14, Math.min(0.14, entity.vx / 2600));
+    if (downedSec > 0) ctx.globalAlpha = 0.72;
+    else if (entity.invulnTimer > 0 && Math.floor(scene.timeSec * 18) % 2 === 0) ctx.globalAlpha = 0.65;
+    ctx.translate(0, 12 + anim.hopY + hoverOff);
+    ctx.rotate(anim.tiltRad * 0.45 + leanRad);
+    ctx.scale(facingLeft ? -anim.scaleX : anim.scaleX, anim.scaleY);
+
+    const drawAspect = activeImg.width / Math.max(1, activeImg.height);
+    const dw = Math.min(targetH * 1.45, targetH * drawAspect);
+    const dh = dw / Math.max(0.25, drawAspect);
+    ctx.drawImage(activeImg, -dw / 2, -dh, dw, dh);
+    ctx.restore();
+
+    if (weaponId) {
+      const wImg = this.assets.weapons[weaponId];
+      const wDef = WEAPON_CATALOG[weaponId];
+      const swingAng = weaponSwing > 0
+        ? aimAngle + Math.sin((1 - weaponSwing) * Math.PI * 1.35) * 1.05 - 0.35
+        : (slot === 'p1' ? Math.PI : 0);
+      const orbitR = weaponSwing > 0 ? 52 + weaponSwing * 18 : 42;
+      const wx = entity.x + Math.cos(swingAng) * orbitR;
+      const wy = entity.y - 48 + hoverOff + Math.sin(swingAng) * orbitR * 0.45 + (weaponSwing > 0 ? 0 : Math.sin(scene.timeSec * 3.8 + (slot === 'p1' ? 0 : 1.7)) * 6);
+      ctx.save();
+      ctx.globalAlpha = teammateAlpha;
+      scene.vfx.drawGlow(ctx, wDef.rarity === 5 ? 'gold' : 'cyan', wx, wy, weaponSwing > 0 ? 34 : 24, weaponSwing > 0 ? 0.85 : 0.52);
+      if (weaponSwing > 0.1) {
+        ctx.strokeStyle = wDef.rarity === 5 ? '#fde047' : '#7dd3fc';
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.arc(entity.x, entity.y - 42 + hoverOff, orbitR + 8, aimAngle - 0.7, aimAngle + 0.7);
+        ctx.stroke();
+      }
+      ctx.translate(wx, wy);
+      ctx.rotate(weaponSwing > 0 ? aimAngle + 0.4 : Math.sin(scene.timeSec * 2.1) * 0.14);
+      const ws = weaponSwing > 0 ? 48 : 38;
+      ctx.drawImage(wImg, -ws / 2, -ws / 2, ws, ws);
+      ctx.restore();
+    }
+  }
+
+  private drawProjectiles(ctx: CanvasRenderingContext2D, projs: ProjectileEntity[], camX: number, camY: number, viewW: number, viewH: number, timeSec: number, leaderId: CharacterId, teammateAlpha: number, localCoopSlot?: 'p1' | 'p2'): void {
     for (const p of projs) {
       if (p.x < camX - 50 || p.x > camX + viewW + 50 || p.y < camY - 50 || p.y > camY + viewH + 50) continue;
       ctx.save();
+      if (localCoopSlot) {
+        if (p.coopActor && p.coopActor !== 'enemy' && p.coopActor !== localCoopSlot) {
+          ctx.globalAlpha = Math.max(0.2, Math.min(1, teammateAlpha));
+        }
+      } else if (p.owner !== 'enemy' && p.owner !== 'echo' && p.owner !== leaderId) {
+        ctx.globalAlpha = Math.max(0.2, Math.min(1, teammateAlpha));
+      }
       ctx.translate(p.x, p.y);
       ctx.rotate(p.rot);
       if (p.kind === 'skewer_meteor') {
@@ -1321,5 +1777,91 @@ export class Renderer {
       ctx.stroke();
       ctx.restore();
     }
+  }
+
+  /** Screen-edge directional indicator + circular avatar + mini HP bar when 2P teammate is offscreen! */
+  private drawCoopTeammatePointer(ctx: CanvasRenderingContext2D, scene: RenderScene): void {
+    if (!scene.coopView) return;
+    const mate = scene.coopView.localSlot === 'p1' ? scene.coopView.p2 : scene.coopView.p1;
+    const me = scene.coopView.localSlot === 'p1' ? scene.coopView.p1 : scene.coopView.p2;
+    const sx = mate.entity.x - scene.camX;
+    const sy = mate.entity.y - scene.camY;
+    if (sx > 36 && sx < scene.viewW - 36 && sy > 48 && sy < scene.viewH - 48) return;
+
+    const ang = Math.atan2(sy - scene.viewH * 0.5, sx - scene.viewW * 0.5);
+    const padX = 56;
+    const padY = 66;
+    const ix = Math.max(padX, Math.min(scene.viewW - padX, scene.viewW * 0.5 + Math.cos(ang) * (scene.viewW * 0.45)));
+    const iy = Math.max(padY, Math.min(scene.viewH - padY, scene.viewH * 0.5 + Math.sin(ang) * (scene.viewH * 0.4)));
+    const distMeters = Math.max(1, Math.round(Math.hypot(mate.entity.x - me.entity.x, mate.entity.y - me.entity.y) / 48));
+    const mateDowned = (mate.downedSec ?? 0) > 0;
+    const accent = mateDowned ? '#ef4444' : mate.slot === 'p1' ? '#38bdf8' : '#ff2a55';
+
+    ctx.save();
+    ctx.translate(ix, iy);
+    if (mateDowned) {
+      const pulse = 1 + Math.sin(scene.timeSec * 14) * 0.1;
+      ctx.scale(pulse, pulse);
+    }
+
+    // Directional arrow tip pointing outward toward teammate
+    ctx.save();
+    ctx.rotate(ang);
+    ctx.fillStyle = accent;
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.moveTo(31, 0);
+    ctx.lineTo(18, -9);
+    ctx.lineTo(18, 9);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+
+    // Circular avatar badge
+    ctx.fillStyle = mateDowned ? '#fee2e2' : '#fffcf4';
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(0, 0, 20, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(0, 0, 18, 0, Math.PI * 2);
+    ctx.clip();
+    const emImg = this.assets.emotes[mate.char][mateDowned ? 5 : 0];
+    ctx.drawImage(emImg, -18, -18, 36, 36);
+    ctx.restore();
+
+    // Slot tag + distance (flashes rescue alert when downed!)
+    ctx.fillStyle = mateDowned ? '#dc2626' : mate.slot === 'p1' ? '#0284c7' : '#be123c';
+    ctx.strokeStyle = mateDowned ? '#fde047' : '#ffffff';
+    ctx.lineWidth = 1.5;
+    const wTag = mateDowned ? 70 : 44;
+    ctx.beginPath();
+    ctx.roundRect(-wTag / 2, -28, wTag, 15, 7);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '900 9px "PingFang SC", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(mateDowned ? `⚠ 救援 ${Math.ceil(mate.downedSec!)}s` : `${mate.slot.toUpperCase()} · ${distMeters}m`, 0, -20.5);
+
+    // Mini HP bar beneath avatar
+    const hpPct = Math.max(0, Math.min(1, mate.hp / Math.max(1, mate.maxHp)));
+    ctx.fillStyle = 'rgba(0,0,0,0.75)';
+    ctx.beginPath();
+    ctx.roundRect(-21, 22, 42, 6, 3);
+    ctx.fill();
+    ctx.fillStyle = hpPct > 0.35 ? '#4ade80' : '#ef4444';
+    ctx.beginPath();
+    ctx.roundRect(-20, 23, Math.max(2, 40 * hpPct), 4, 2);
+    ctx.fill();
+
+    ctx.restore();
   }
 }
