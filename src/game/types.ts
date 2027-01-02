@@ -8,7 +8,20 @@ export type GamePhase =
   | 'victory'
   | 'gameover';
 
-export type GameMode = 'standard' | 'challenge' | 'endless' | 'hologram_rush' | 'tower' | 'training' | 'tutorial';
+export type GameMode =
+  | 'standard'
+  | 'challenge'
+  | 'endless'
+  | 'hologram_rush'
+  | 'finale_rush'
+  | 'illusive'
+  | 'tower'
+  | 'training'
+  | 'tutorial'
+  | 'pvpve_race'
+  | 'custom_stage';
+
+export type CoopSlot = 'p1' | 'p2' | 'p3';
 
 export type DifficultyId = 'casual' | 'inferno' | 'hologram';
 
@@ -66,6 +79,14 @@ export const DIFFICULTY_DEFS: Record<DifficultyId, DifficultyConfig> = {
 
 export type ElementType = 'spectro' | 'havoc';
 
+export type BossId =
+  | 'sentry_construct'
+  | 'dragon_of_dirge'
+  | 'nightmare_hecate'
+  | 'lorelei'
+  | 'crownless'
+  | 'jue';
+
 export type EchoId =
   | 'gulpuff'
   | 'chest_mimic'
@@ -73,15 +94,15 @@ export type EchoId =
   | 'hoartoise'
   | 'cuddle_wuddle'
   | 'diurnus_knight'
-  | 'sentry_construct'
-  | 'dragon_of_dirge'
-  | 'nightmare_hecate';
+  | BossId;
+
+export type FinaleSupplyChoice = 'heal50' | 'atk20' | 'reset_ult';
 
 export type EchoCost = 1 | 3 | 4;
 
 export type EchoRarity = 'blue' | 'purple' | 'gold';
 
-export type SonataId = 'eternal_radiance' | 'midnight_veil' | 'moonlit_clouds';
+export type SonataId = 'celestial_light' | 'sun_sinking_eclipse' | 'moonlit_clouds' | 'freezing_frost';
 
 export type EchoStatKind = 'critRate' | 'critDmg' | 'spectroDmg' | 'havocDmg' | 'energyRegen';
 
@@ -149,7 +170,9 @@ export const BIOME_DEFS: Record<BiomeStage, { name: string; subtitle: string; ac
 
 export type EmoteIndex = 0 | 1 | 2 | 3 | 4 | 5;
 
-export type CharacterId = 'phoebe' | 'phrolova';
+export type CharacterId = 'phoebe' | 'phrolova' | 'zani' | 'shorekeeper';
+
+export const ALL_CHARACTER_IDS: readonly CharacterId[] = ['phoebe', 'phrolova', 'zani', 'shorekeeper'] as const;
 
 export type FacingView = 'front' | 'side' | 'back';
 
@@ -220,7 +243,7 @@ export interface BanterEntry {
 }
 
 export interface BossBanner {
-  bossId: 'sentry_construct' | 'dragon_of_dirge' | 'nightmare_hecate';
+  bossId: BossId;
   name: string;
   subtitle: string;
   ttl: number;
@@ -256,6 +279,16 @@ export type VfxQuality = 'ultra' | 'standard' | 'performance';
 
 export type ControlMode = 'auto' | 'touch' | 'kbm';
 
+export interface PerfTelemetry {
+  fps: number;
+  logicMs: number;
+  renderMs: number;
+  spatialMs: number;
+  activeEntities: number;
+  poolReusePct: number;
+  visibleChunks: number;
+}
+
 export interface GameSettings {
   forgivingBeat: boolean;
   audioOffsetMs: number;
@@ -265,9 +298,11 @@ export interface GameSettings {
   showDamageNumbers: boolean;
   screenShake: boolean;
   showComboHints: boolean;
+  showPerfMonitor: boolean;
   vfxQuality: VfxQuality;
-  teammateVfxOpacity: number; // 0.2..1.0 (pre-wired for co-op teammate VFX clarity)
+  teammateVfxOpacity: number; // 0.2..1.0 (co-op teammate VFX clarity)
   controlMode: ControlMode; // auto / touch / kbm
+  gamepadVibration?: boolean; // native Gamepad API dual-rumble haptics
 }
 
 export interface MetaUpgrades {
@@ -285,7 +320,9 @@ export type WeaponId =
   | 'oceans_gift'
   | 'lethean_elegy'
   | 'stringmaster'
-  | 'augment';
+  | 'augment'
+  | 'blazing_justice'
+  | 'stellar_symphony';
 
 export type SkinId =
   | 'phoebe_default'
@@ -295,7 +332,15 @@ export type SkinId =
   | 'phrolova_default'
   | 'phrolova_white_symphony'
   | 'phrolova_night_shadow'
-  | 'phrolova_crimson_ivory';
+  | 'phrolova_crimson_ivory'
+  | 'zani_default'
+  | 'zani_formal'
+  | 'zani_casual'
+  | 'zani_legendary'
+  | 'shorekeeper_default'
+  | 'shorekeeper_formal'
+  | 'shorekeeper_casual'
+  | 'shorekeeper_legendary';
 
 export interface GachaPullResult {
   kind: 'weapon' | 'skin';
@@ -306,6 +351,8 @@ export interface GachaPullResult {
   refineLevel?: number;
   overflowAstrite?: number;
   overflowTuners?: number;
+  wavebandChar?: CharacterId;
+  wavebandCount?: number;
 }
 
 export interface DpsSample {
@@ -317,6 +364,8 @@ export interface DpsSample {
 export interface DamageBreakdown {
   phoebe: number;
   phrolova: number;
+  zani?: number;
+  shorekeeper?: number;
   hecate: number;
   echo: number;
   reaction: number;
@@ -335,6 +384,23 @@ export interface CumulativeStats {
   hecateKills: number;
   maxStyleS: boolean;
   fourParryStreak: number;
+  // v3.3 Milestone 6: 50-Achievement tracking stats
+  trainingVisits?: number;
+  crownlessFiveParry?: boolean;
+  maxRunQuickSwaps?: number;
+  maxSingleHit?: number;
+  staggeredBossIds?: BossId[];
+  seenIllusiveEventIds?: string[];
+  maxIllusiveGoldRelics?: number;
+  visitedMapIds?: string[];
+  activatedSonata5Ids?: SonataId[];
+  coopMatches?: number;
+  coopRescues?: number;
+  coopOverloads?: number;
+  coopIllusiveRuns?: number;
+  coopTwinHeroes?: boolean;
+  coopEmotesSent?: number;
+  skewerOrFireworkBossKill?: boolean;
 }
 
 export interface MetaSave {
@@ -348,9 +414,14 @@ export interface MetaSave {
   pity5: number;
   totalPulls: number;
   weapons: Partial<Record<WeaponId, number>>;
-  equippedWeapons: { phoebe: WeaponId | null; phrolova: WeaponId | null };
+  equippedWeapons: Record<CharacterId, WeaponId | null>;
   unlockedSkins: SkinId[];
-  equippedSkins: { phoebe: SkinId; phrolova: SkinId };
+  equippedSkins: Record<CharacterId, SkinId>;
+  squadRoster: CharacterId[]; // v3.3 M3: 4-pick-3 customizable active squad!
+  resonanceChains: Record<CharacterId, number>; // v3.3 M6: S0..S6 per hero
+  resonanceWavebands: Record<CharacterId, number>; // v3.3 M6: Wavebands from gacha duplicates / exchange
+  unlockedTitles: string[]; // v3.3 M6: Unlocked animated colorful title IDs
+  equippedTitleId: string | null; // v3.3 M6: Equipped colorful title displayed overhead / lobby / poster
   unlockedAchievements: string[];
   claimedAchievements: string[];
   cumulativeStats: CumulativeStats;
@@ -361,6 +432,15 @@ export interface MetaSave {
   hologramClears: number;
   hologramBestStars: number;
   hologramBestTimeSec: number;
+  hologramBestGhostCode?: string;
+  hologramBossRecords?: Partial<Record<BossId, { stars: number; bestTimeSec: number; ghostCode?: string }>>;
+  pvpveWins?: number;
+  customStagesCleared?: number;
+  finaleRushClears?: number;
+  finaleRushBestTimeSec?: number;
+  coopFinaleRushBestTimeSec?: number;
+  illusiveClears?: number;
+  illusiveBestFloor?: number;
   coopHologramBestStars: number;
   coopHologramBestTimeSec: number;
   towerBestFloor: number;
@@ -409,16 +489,25 @@ export interface RunSummary {
   equippedEchoes: EchoInstance[];
   activeSonatas: SonataBonusSummary[];
   metaphors: Array<{ id: UpgradeMetaphorId; level: number }>;
-  defeatedBosses: Array<'sentry_construct' | 'dragon_of_dirge' | 'nightmare_hecate'>;
+  defeatedBosses: BossId[];
   title: string;
   commentary: string;
   // Skin & Weapon visuals for live Concerto splash & Collector Poster
   phoebeSkinId?: SkinId;
   phrolovaSkinId?: SkinId;
+  squadRoster?: CharacterId[];
+  squadSkins?: Partial<Record<CharacterId, SkinId>>;
+  squadWeapons?: Partial<Record<CharacterId, { id: WeaponId; refine: number } | null>>;
   phoebeEmote: EmoteIndex;
   phrolovaEmote: EmoteIndex;
   hologramEmblem: boolean;
   hologramStars?: number;
+  hologramTargetBoss?: BossId | 'classic_trio';
+  finaleRushCleared?: boolean;
+  finaleRushStageReached?: number;
+  illusiveCleared?: boolean;
+  illusiveFloorReached?: number;
+  illusiveRelicIds?: string[];
   exactTimeSec?: number;
   towerFloor?: number;
   towerStars?: number;
@@ -430,28 +519,50 @@ export interface RunSummary {
   parryAttempts: number;
   equippedPhoebeWeapon: { id: WeaponId; refine: number } | null;
   equippedPhrolovaWeapon: { id: WeaponId; refine: number } | null;
+  equippedTitleId?: string | null;
   newlyUnlockedAchievements: string[];
+  ghostCode?: string;
+  ghostDeltaSec?: number;
+  workshopCode?: string;
+  workshopTitle?: string;
   coopSummary?: CoopRunSummary;
 }
 
 export interface CoopPlayerRecap {
-  slot: 'p1' | 'p2';
+  slot: CoopSlot;
   char: CharacterId;
   skinId: SkinId;
   weaponId: WeaponId | null;
   weaponRefine: number;
+  titleId?: string | null;
+  resonanceChain?: number;
   damage: number;
   parries: number;
   perfectDodges: number;
   rescues: number;
   peakDps: number;
+  disruptionsSent?: number;
+}
+
+export interface PvpveRecap {
+  winnerSlot: 'p1' | 'p2' | 'draw';
+  reason: string;
+  p1Waves: number;
+  p2Waves: number;
+  p1Score: number;
+  p2Score: number;
+  p1Disruptions: number;
+  p2Disruptions: number;
 }
 
 export interface CoopRunSummary {
   roomCode: string;
+  playerCount?: 2 | 3;
   p1: CoopPlayerRecap;
   p2: CoopPlayerRecap;
+  p3?: CoopPlayerRecap;
   overloadCount: number;
+  pvpve?: PvpveRecap;
 }
 
 export interface RadarDot {
@@ -459,6 +570,38 @@ export interface RadarDot {
   ny: number;
   kind: 'player' | 'teammate' | 'boss' | 'elite' | 'enemy' | 'shiny' | 'red120' | 'echo_drop' | 'spotlight' | 'chest';
   r?: number;
+}
+
+export interface IllusiveHudState {
+  overlay: 'none' | 'map' | 'event' | 'market' | 'camp' | 'reward';
+  seed: string;
+  floor: number; // 0..15 current cleared / active floor
+  coins: number;
+  nodes: import('../modes/IllusiveMapGenerator').IllusiveMapNode[];
+  currentNodeId: string | null;
+  visitedNodeIds: string[];
+  reachableNodeIds: string[];
+  relics: import('../modes/IllusiveRelics').OwnedIllusiveRelic[];
+  bonusAtkPct: number;
+  bonusCritRate: number;
+  activeEventId: string | null;
+  eventOutcome: string | null;
+  eventAmbushPending: boolean;
+  marketItems: import('../modes/IllusiveMapGenerator').IllusiveMarketItem[];
+  campUsed: boolean;
+  rewardChoices: string[];
+  rewardGoldBanner: boolean;
+  // 2P / 3P Co-op voting & ready badges
+  voteP1: string | null;
+  voteP2: string | null;
+  voteP3?: string | null;
+  voteTimerSec: number;
+  readyP1: boolean;
+  readyP2: boolean;
+  readyP3?: boolean;
+  p1Char?: CharacterId;
+  p2Char?: CharacterId;
+  p3Char?: CharacterId;
 }
 
 export interface HudSnapshot {
@@ -471,6 +614,8 @@ export interface HudSnapshot {
   timeSec: number;
   maxTimeSec: number;
   leader: CharacterId;
+  squadRoster: CharacterId[];
+  squadSkins: Partial<Record<CharacterId, SkinId>>;
   hp: number;
   maxHp: number;
   xp: number;
@@ -510,6 +655,23 @@ export interface HudSnapshot {
   phrolovaMaestroRemaining: number;
   phrolovaSkillCd: number;
   phrolovaLibCd: number;
+  // Zani circuit (烈焰值 / 坚壁盾反 / 烈焰大剑狂暴)
+  zaniBlaze: number; // 0..100
+  zaniBerserkSec: number; // 0..12s
+  zaniGuardActive: boolean;
+  zaniSkillCd: number;
+  zaniGuardCd: number;
+  zaniLibCd: number;
+  // Shorekeeper circuit (化蝶穿梭 / 终极星域三阶进化 / 免死保命)
+  shorekeeperDomainStage: 0 | 1 | 2 | 3;
+  shorekeeperDomainSec: number; // 0..18s
+  shorekeeperReviveReady: boolean;
+  shorekeeperGliding: boolean;
+  shorekeeperStamina: number; // 0..100
+  shorekeeperSkillCd: number;
+  shorekeeperShieldActive: boolean;
+  shorekeeperShieldCd: number;
+  shorekeeperLibCd: number;
   // Concerto & Dodging
   concerto: number; // 0..100
   dodgeCdRatio: number; // 0..1
@@ -539,10 +701,18 @@ export interface HudSnapshot {
   intermissionSec: number;
   intermissionNextStage: BiomeStage;
   lastTuneFeedback: { id: number; kind: 'double_crit' | 'bad' | 'normal'; text: string } | null;
-  // v3.1 Milestone 4: Hologram Rush / Reverse Tower / Training Arena snapshots
+  // v3.1 Milestone 4 + v3.3 Milestone 4: Hologram Rush / Finale 6-Boss Rush / Reverse Tower / Training snapshots
   hologramStars: number;
   hologramBossIndex: number;
+  hologramBossTotal: number;
   hologramInterludeSec: number;
+  finaleStage: number; // 0..5
+  finaleTotal: number; // 6
+  finaleSupplyActive: boolean;
+  finaleSupplySec: number;
+  finaleAtkBonusPct: number;
+  finaleCoopPicked?: { p1: boolean; p2: boolean; p3?: boolean };
+  illusive?: IllusiveHudState | null;
   towerFloor: number;
   towerTotalStars: number;
   towerAffixName: string;
@@ -550,7 +720,11 @@ export interface HudSnapshot {
   towerFloorTimeSec: number;
   towerChoosingDoor: boolean;
   towerIsBossFloor: boolean;
-  trainingFlags: { infiniteHp: boolean; infiniteEnergy: boolean; fullConcerto: boolean; zeroEchoCd: boolean };
+  trainingFlags: { infiniteHp: boolean; infiniteEnergy: boolean; fullConcerto: boolean; zeroEchoCd: boolean; maxResonanceS6: boolean };
+  effectiveResonanceChains?: Record<CharacterId, number>;
+  activeFivePcSonata?: SonataId | null;
+  sonataBuffText?: string | null;
+  equippedTitleId?: string | null;
   dummyActive: boolean;
   dummyDps3s: number;
   dummyPeakDps: number;
@@ -578,12 +752,14 @@ export interface HudSnapshot {
   phrolovaSkinId?: SkinId;
   phoebeEmote: EmoteIndex;
   phrolovaEmote: EmoteIndex;
+  squadEmotes?: Partial<Record<CharacterId, EmoteIndex>>;
   phoebeBanter: BanterEntry | null;
   phrolovaBanter: BanterEntry | null;
+  activeBanter?: BanterEntry | null;
   concertoSplash: ConcertoSplash | null;
   echoToast: EchoToast | null;
   activeBoss: {
-    id: 'sentry_construct' | 'dragon_of_dirge' | 'nightmare_hecate';
+    id: BossId;
     name: string;
     hp: number;
     maxHp: number;
@@ -591,6 +767,7 @@ export interface HudSnapshot {
     maxVibration: number;
     staggered: boolean;
     phase: number;
+    statusBadge?: string;
   } | null;
   bossBanner: BossBanner | null;
   biomeBanner: BiomeBanner | null;
@@ -600,26 +777,38 @@ export interface HudSnapshot {
   metaphors: Array<{ id: UpgradeMetaphorId; level: number }>;
   summary: RunSummary | null;
   isEndless: boolean;
-  // v3.2 Milestone 3 & 4: 2P Co-op HUD, Rules, Downed Rescue & Dual Overload Telemetry
+  // v3.2/v3.3: 2P & 3P Co-op HUD, Rules, Downed Rescue, Triple Overload, PvPvE, Workshop, Beat & Ghost
   coopActive?: boolean;
   coopRole?: 'none' | 'host' | 'client';
+  coopLocalSlot?: CoopSlot;
+  coopPlayerCount?: 2 | 3;
   coopRoomCode?: string;
   coopRttMs?: number;
   coopTransport?: 'none' | 'p2p' | 'relay';
   coopTeammate?: {
-    slot: 'P1' | 'P2';
+    slot: 'P1' | 'P2' | 'P3';
     char: CharacterId;
     skinId: SkinId;
     hp: number;
     maxHp: number;
     downedSec?: number;
   } | null;
-  coopIntermissionReady?: { p1: boolean; p2: boolean };
+  coopTeammates?: Array<{
+    slot: 'P1' | 'P2' | 'P3';
+    char: CharacterId;
+    skinId: SkinId;
+    hp: number;
+    maxHp: number;
+    downedSec?: number;
+  }>;
+  coopIntermissionReady?: { p1: boolean; p2: boolean; p3?: boolean };
   coopTowerVote?: {
     p1: 'tune' | 'metamorph' | 'skewer' | null;
     p2: 'tune' | 'metamorph' | 'skewer' | null;
+    p3?: 'tune' | 'metamorph' | 'skewer' | null;
     p1Char: CharacterId;
     p2Char: CharacterId;
+    p3Char?: CharacterId;
     timerSec: number;
   } | null;
   coopTrainingDps?: {
@@ -627,6 +816,8 @@ export interface HudSnapshot {
     p1Total: number;
     p2Dps3s: number;
     p2Total: number;
+    p3Dps3s?: number;
+    p3Total?: number;
     teamDps3s: number;
     teamTotal: number;
   } | null;
@@ -639,15 +830,66 @@ export interface HudSnapshot {
   } | null;
   coopDownedSelf?: { timerSec: number; maxSec: number; rescueProgress: number } | null;
   coopDownedMate?: {
-    slot: 'P1' | 'P2';
+    slot: 'P1' | 'P2' | 'P3';
     timerSec: number;
     maxSec: number;
     rescueProgress: number;
     canRescueNow: boolean;
   } | null;
-  coopOverloadBanner?: { initiatorSlot: 'P1' | 'P2'; timerSec: number; isInitiator: boolean } | null;
+  coopOverloadBanner?: {
+    initiatorSlot: 'P1' | 'P2' | 'P3';
+    timerSec: number;
+    isInitiator: boolean;
+    pressedCount?: number;
+    neededCount?: number;
+  } | null;
   coopDualChargeP1?: number;
   coopDualChargeP2?: number;
+  coopDualChargeP3?: number;
+  pvpve?: {
+    myWave: number;
+    totalWaves: number;
+    myScore: number;
+    myPoints: number;
+    myHp: number;
+    myMaxHp: number;
+    oppWave: number;
+    oppScore: number;
+    oppHp: number;
+    oppMaxHp: number;
+    oppChar: CharacterId;
+    smokeSec: number;
+    chaosKind: 'none' | 'haste' | 'gravity' | 'flame';
+    chaosSec: number;
+    myDisruptions: number;
+    oppDisruptions: number;
+    alertText: string | null;
+  } | null;
+  customStage?: {
+    title: string;
+    wave: number;
+    totalWaves: number;
+    bossPhase: boolean;
+    code: string;
+  } | null;
+  beatSync?: {
+    active: boolean;
+    trackName: string;
+    bpm: number;
+    pulse: number;
+    inWindow: boolean;
+    perfectCount: number;
+  } | null;
+  ghostRace?: {
+    active: boolean;
+    label: string;
+    ghostTotalSec: number;
+    deltaSec: number;
+    ahead: boolean;
+    ghostFinished: boolean;
+  } | null;
+  gamepadConnected?: string | null;
+  perf?: PerfTelemetry;
 }
 
 export const WORLD_W = 2800;

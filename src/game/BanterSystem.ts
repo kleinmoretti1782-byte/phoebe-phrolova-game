@@ -23,6 +23,17 @@ export const EMOTE_CATALOG: EmoteMeta[] = [
   { char: 'phrolova', index: 3, code: 'shocked_sweat', label: '震惊无语', hotkeyDesc: 'F4', quote: '……你居然真的空手弹了四下红名鞭子？' },
   { char: 'phrolova', index: 4, code: 'tsundere_blush', label: '傲娇脸红', hotkeyDesc: 'F5', quote: '协奏变奏接得还不赖……勉强夸你一句。' },
   { char: 'phrolova', index: 5, code: 'exhausted_soul', label: '灵魂出窍', hotkeyDesc: 'F6', quote: '全息 6 的红名精英……工伤保险翻倍。' },
+
+  // v3.3 Milestone 3: 8 New Zani & Shorekeeper Q-Version Emotes (Total: 20 Emotes!)
+  { char: 'zani', index: 0, code: 'zani_coffee', label: '续命冰美式', hotkeyDesc: 'F1', quote: '又到加班时间了……先喝口咖啡再挥大剑。' },
+  { char: 'zani', index: 1, code: 'zani_shield', label: '坚壁护卫', hotkeyDesc: 'F2', quote: '躲我盾后面，这一击我全接下了！' },
+  { char: 'zani', index: 2, code: 'zani_panic', label: '加班噩耗', hotkeyDesc: 'F3', quote: '什么？！今天还要加打三只 120 级红名？！' },
+  { char: 'zani', index: 3, code: 'zani_thumbsup', label: '赞妮点赞', hotkeyDesc: 'F4', quote: '干得漂亮！菲比的光噪和我绝配！' },
+
+  { char: 'shorekeeper', index: 0, code: 'shorekeeper_starry', label: '星辰祈望', hotkeyDesc: 'F1', quote: '群星与你同在，终极星域已为你展开。' },
+  { char: 'shorekeeper', index: 1, code: 'shorekeeper_tea', label: '星海下午茶', hotkeyDesc: 'F2', quote: '辛苦了，先在星域里歇口气喝杯热茶吧。' },
+  { char: 'shorekeeper', index: 2, code: 'shorekeeper_pout', label: '蓝蝶鼓腮', hotkeyDesc: 'F3', quote: '唔……不要一个人冲太前，我会担心你的。' },
+  { char: 'shorekeeper', index: 3, code: 'shorekeeper_dizzy', label: '算力过载', hotkeyDesc: 'F4', quote: '呜哇……泰缇斯的星图转得我头好晕……' },
 ];
 
 export const BANTER_LINES = {
@@ -66,28 +77,31 @@ export const BANTER_LINES = {
 };
 
 export class BanterSystem {
-  public phoebeEmote: EmoteIndex = 0;
-  public phrolovaEmote: EmoteIndex = 0;
-  public phoebeBanter: BanterEntry | null = null;
-  public phrolovaBanter: BanterEntry | null = null;
+  public charEmotes: Record<CharacterId, EmoteIndex> = { phoebe: 0, phrolova: 0, zani: 0, shorekeeper: 0 };
+  public charBanters: Record<CharacterId, BanterEntry | null> = { phoebe: null, phrolova: null, zani: null, shorekeeper: null };
   private lockTimer = 0;
   private nextId = 1;
 
+  get phoebeEmote(): EmoteIndex { return this.charEmotes.phoebe; }
+  set phoebeEmote(v: EmoteIndex) { this.charEmotes.phoebe = v; }
+  get phrolovaEmote(): EmoteIndex { return this.charEmotes.phrolova; }
+  set phrolovaEmote(v: EmoteIndex) { this.charEmotes.phrolova = v; }
+  get phoebeBanter(): BanterEntry | null { return this.charBanters.phoebe; }
+  set phoebeBanter(v: BanterEntry | null) { this.charBanters.phoebe = v; }
+  get phrolovaBanter(): BanterEntry | null { return this.charBanters.phrolova; }
+  set phrolovaBanter(v: BanterEntry | null) { this.charBanters.phrolova = v; }
+
   reset(): void {
-    this.phoebeEmote = 0;
-    this.phrolovaEmote = 0;
-    this.phoebeBanter = null;
-    this.phrolovaBanter = null;
+    this.charEmotes = { phoebe: 0, phrolova: 0, zani: 0, shorekeeper: 0 };
+    this.charBanters = { phoebe: null, phrolova: null, zani: null, shorekeeper: null };
     this.lockTimer = 0;
   }
 
   setEmote(char: CharacterId, emote: EmoteIndex, text?: string, ttl = 2.6, lockSec = 0): void {
-    if (char === 'phoebe') {
-      this.phoebeEmote = emote;
-      if (text) this.phoebeBanter = { character: 'phoebe', emote, text, ttl, maxTtl: ttl, id: this.nextId++ };
-    } else {
-      this.phrolovaEmote = emote;
-      if (text) this.phrolovaBanter = { character: 'phrolova', emote, text, ttl, maxTtl: ttl, id: this.nextId++ };
+    const safeIdx: EmoteIndex = (char === 'zani' || char === 'shorekeeper') ? ((emote % 4) as EmoteIndex) : emote;
+    this.charEmotes[char] = safeIdx;
+    if (text) {
+      this.charBanters[char] = { character: char, emote: safeIdx, text, ttl, maxTtl: ttl, id: this.nextId++ };
     }
     if (lockSec > this.lockTimer) this.lockTimer = lockSec;
   }
@@ -104,18 +118,23 @@ export class BanterSystem {
   }
 
   update(dt: number, hpRatio: number): void {
-    if (this.phoebeBanter && (this.phoebeBanter.ttl -= dt) <= 0) this.phoebeBanter = null;
-    if (this.phrolovaBanter && (this.phrolovaBanter.ttl -= dt) <= 0) this.phrolovaBanter = null;
+    for (const c of ['phoebe', 'phrolova', 'zani', 'shorekeeper'] as const) {
+      const b = this.charBanters[c];
+      if (b && (b.ttl -= dt) <= 0) this.charBanters[c] = null;
+    }
     if (this.lockTimer > 0) {
       this.lockTimer = Math.max(0, this.lockTimer - dt);
       return;
     }
     if (hpRatio <= 0.25) {
-      this.phoebeEmote = 5;
-      this.phrolovaEmote = 5;
+      this.charEmotes.phoebe = 5;
+      this.charEmotes.phrolova = 5;
+      this.charEmotes.zani = 2;
+      this.charEmotes.shorekeeper = 3;
       return;
     }
-    if (!this.phoebeBanter) this.phoebeEmote = 0;
-    if (!this.phrolovaBanter) this.phrolovaEmote = 0;
+    for (const c of ['phoebe', 'phrolova', 'zani', 'shorekeeper'] as const) {
+      if (!this.charBanters[c]) this.charEmotes[c] = 0;
+    }
   }
 }

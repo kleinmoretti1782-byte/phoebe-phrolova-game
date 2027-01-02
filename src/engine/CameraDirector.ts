@@ -33,8 +33,9 @@ export class CameraDirector {
   private impulseX = 0;
   private impulseY = 0;
 
-  // Hitstop & time scale
+  // Hitstop & Layered Hitstop (v3.3 M2: freezes only attacker + targets while VFX/particles flow!)
   public hitstopTimer = 0;
+  public entityFreezeTimer = 0;
   public timeScale = 1;
 
   // Impact frames (counted in rendered frames so 2-3 frames always flash cleanly)
@@ -67,6 +68,7 @@ export class CameraDirector {
     this.impulseX = 0;
     this.impulseY = 0;
     this.hitstopTimer = 0;
+    this.entityFreezeTimer = 0;
     this.timeScale = 1;
     this.impactFramesLeft = 0;
     this.impactFrames = 0;
@@ -83,7 +85,21 @@ export class CameraDirector {
   }
 
   freeze(durationSec: number): void {
-    this.hitstopTimer = Math.max(this.hitstopTimer, durationSec);
+    // Route brief combat freezes (<=0.085s) through Layered Hitstop so particles & VFX stay silky 60fps!
+    if (durationSec <= 0.085) {
+      this.entityFreezeTimer = Math.max(this.entityFreezeTimer, durationSec);
+    } else {
+      this.hitstopTimer = Math.max(this.hitstopTimer, durationSec);
+    }
+  }
+
+  /** Layered Hitstop: freezes ONLY attacker & struck enemies for 3~5 frames while particles/petals keep moving! */
+  layeredFreeze(frames = 4): void {
+    this.entityFreezeTimer = Math.max(this.entityFreezeTimer, frames / 60);
+  }
+
+  isEntityFrozen(): boolean {
+    return this.entityFreezeTimer > 0;
   }
 
   addShake(mag: number, dirX = 0, dirY = 0): void {
@@ -100,6 +116,7 @@ export class CameraDirector {
   /** Caps lingering shake so a death blow only pulses briefly (<=0.3s) before hard reset. */
   clampForDeath(maxSec = 0.3): void {
     this.hitstopTimer = 0;
+    this.entityFreezeTimer = 0;
     this.impactFramesLeft = 0;
     this.impactFrames = 0;
     this.chromaTimer = Math.min(this.chromaTimer, maxSec);
@@ -203,6 +220,9 @@ export class CameraDirector {
     this.shakeOffsetX = this.shakeX;
     this.shakeOffsetY = this.shakeY;
 
+    if (this.entityFreezeTimer > 0) {
+      this.entityFreezeTimer = Math.max(0, this.entityFreezeTimer - dt);
+    }
     if (this.hitstopTimer > 0) {
       this.hitstopTimer = Math.max(0, this.hitstopTimer - dt);
       return true;

@@ -2,9 +2,21 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { LoadedAssets } from './engine/AssetLoader';
 import { getDailySeed } from './engine/SeededRNG';
 import { GameEngine } from './game/GameEngine';
-import { ACHIEVEMENTS, evaluateNewAchievements } from './game/GachaDataBank';
-import { META_UPGRADE_DEFS, claimV31Gift, getUpgradeCost, loadMetaSave, loadSettings, saveMetaSave } from './game/MetaStorage';
-import type { BiomeStage, CharacterId, DifficultyId, EmoteIndex, GameMode, GameSettings, HudSnapshot, MetaSave, MetaUpgrades, SkinId, UpgradeMetaphorId, WeaponId } from './game/types';
+import { ACHIEVEMENTS, evaluateNewAchievements, getUnlockedTitleIds } from './game/GachaDataBank';
+import type { SelectableMapId } from './game/MapRegistry';
+import {
+  META_UPGRADE_DEFS,
+  claimV31Gift,
+  equipDynamicTitle,
+  exchangeAstriteForWaveband,
+  getUpgradeCost,
+  loadMetaSave,
+  loadSettings,
+  saveMetaSave,
+  unlockNextResonanceNode,
+} from './game/MetaStorage';
+import type { BiomeStage, BossId, CharacterId, DifficultyId, EmoteIndex, FinaleSupplyChoice, GameMode, GameSettings, HudSnapshot, MetaSave, MetaUpgrades, SkinId, UpgradeMetaphorId, WeaponId } from './game/types';
+import { AchievementHallModal } from './ui/AchievementHallModal';
 import { ArmoryModal } from './ui/ArmoryModal';
 import { CoopDisconnectModal } from './ui/CoopDisconnectModal';
 import { CoopLobbyModal } from './ui/CoopLobbyModal';
@@ -15,15 +27,22 @@ import { GameHUD } from './ui/GameHUD';
 import { GameOverModal } from './ui/GameOverModal';
 import { GuideModal } from './ui/GuideModal';
 import { HologramPrepModal } from './ui/HologramPrepModal';
+import { IllusiveEventModal } from './ui/IllusiveEventModal';
+import { IllusiveMapModal } from './ui/IllusiveMapModal';
+import { IllusiveShopCampModal } from './ui/IllusiveShopCampModal';
 import { LevelUpModal } from './ui/LevelUpModal';
+import { loadIllusiveSuspendedRun, type IllusiveRunState } from './modes/IllusiveMapGenerator';
 import { MainMenu } from './ui/MainMenu';
 import { MetaShopModal } from './ui/MetaShopModal';
 import { MobileControls } from './ui/MobileControls';
 import { PauseModal } from './ui/PauseModal';
+import { PerfMonitorOverlay } from './ui/PerfMonitorOverlay';
 import { PortraitOverlay } from './ui/PortraitOverlay';
 import { SettingsModal } from './ui/SettingsModal';
 import { SharePosterModal } from './ui/SharePosterModal';
 import { TrainingPanel } from './ui/TrainingPanel';
+import { WorkshopModal } from './ui/WorkshopModal';
+import type { WorkshopStageConfig } from './modes/CustomStageWorkshop';
 import { isPortraitViewport, resolveTouchMode } from './utils/device';
 import { clearRoomUrlParam, normalizeRoomCode, type CoopPlayerProfile } from './net/CoopNetwork';
 
@@ -41,7 +60,12 @@ export function App(): React.ReactElement {
     const richTune = p.get('tune') === '1';
     const startInRest = p.get('rest') === '1';
     const inviteRoomCode = normalizeRoomCode(p.get('room') ?? '');
-    return { initialSeed: seed || getDailySeed(), isChallenge, initialStage, forceMetamorph, richTune, startInRest, inviteRoomCode };
+    const mapParam = p.get('map');
+    const initialMapId: SelectableMapId =
+      mapParam === 'rinascita_carnival' || mapParam === 'mt_firmament_snow' || mapParam === 'black_shores_tethys'
+        ? mapParam
+        : 'classic_auto';
+    return { initialSeed: seed || getDailySeed(), isChallenge, initialStage, forceMetamorph, richTune, startInRest, inviteRoomCode, initialMapId };
   }, []);
 
   const [hud, setHud] = useState<HudSnapshot | null>(null);
@@ -56,6 +80,11 @@ export function App(): React.ReactElement {
   const [showHologramPrep, setShowHologramPrep] = useState(false);
   const [showGacha, setShowGacha] = useState(false);
   const [showArmory, setShowArmory] = useState(false);
+  const [showAchievementHall, setShowAchievementHall] = useState(false);
+  const [showWorkshop, setShowWorkshop] = useState(false);
+  const [pendingWorkshopCode, setPendingWorkshopCode] = useState('');
+  const [localMusicName, setLocalMusicName] = useState<string | null>(null);
+  const [isDraggingAudio, setIsDraggingAudio] = useState(false);
   const [showCoopLobby, setShowCoopLobby] = useState<boolean>(() => Boolean(urlParams.inviteRoomCode));
   const [coopInviteCode, setCoopInviteCode] = useState<string>(urlParams.inviteRoomCode);
   const [coopDisconnect, setCoopDisconnect] = useState<{ reason: string; canConvertSingle: boolean } | null>(null);
@@ -63,11 +92,13 @@ export function App(): React.ReactElement {
   const [isTouchMode, setIsTouchMode] = useState<boolean>(() => resolveTouchMode(loadSettings().controlMode ?? 'auto'));
   const [isPortrait, setIsPortrait] = useState<boolean>(() => isPortraitViewport());
   const [allowPortraitTemp, setAllowPortraitTemp] = useState(false);
-  const [achToast, setAchToast] = useState<string | null>(null);
-  const prevAchLenRef = useRef(0);
+  const [achToast, setAchToast] = useState<{ id: string; text: string; rewardAstrite: number } | null>(null);
+  const prevAchLenRef = useRef<number | null>(null);
   const [lastSeedUsed, setLastSeedUsed] = useState(urlParams.initialSeed);
   const [lastModeUsed, setLastModeUsed] = useState<GameMode>(urlParams.isChallenge ? 'challenge' : 'standard');
   const [lastDifficulty, setLastDifficulty] = useState<DifficultyId>('inferno');
+  const [selectedMapId, setSelectedMapId] = useState<SelectableMapId>(urlParams.initialMapId);
+  const [suspendedIllusive, setSuspendedIllusive] = useState<IllusiveRunState | null>(() => loadIllusiveSuspendedRun());
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -90,14 +121,17 @@ export function App(): React.ReactElement {
       onRtt: (rttMs) => {
         window.dispatchEvent(new CustomEvent('ww-coop-rtt', { detail: rttMs }));
       },
-      onLobbyPacket: (pkt) => {
-        window.dispatchEvent(new CustomEvent('ww-coop-pkt', { detail: pkt }));
+      onLobbyPacket: (pkt, fromSlot) => {
+        window.dispatchEvent(new CustomEvent('ww-coop-pkt', { detail: { pkt, fromSlot } }));
+      },
+      onGuestLeft: (slot, reason) => {
+        window.dispatchEvent(new CustomEvent('ww-coop-guest-left', { detail: { slot, reason } }));
       },
       onPeerDisconnected: (reason) => {
         // Still inside pre-game lobby: NEVER destroy the lobby modal!
         if (!engine.coopActive) {
           if (engine.coopNet.role === 'host') {
-            engine.coopNet.resetHostToWaiting('P2 已离开大厅，房间码保持有效，可继续等待新队友连入');
+            engine.coopNet.resetHostToWaiting('客机已离开大厅，房间码保持有效，可继续等待新队友连入');
           }
           return;
         }
@@ -109,6 +143,9 @@ export function App(): React.ReactElement {
     });
     const onCoopLoadout = () => setCoopLoadoutOpen((v) => !v);
     window.addEventListener('ww-coop-toggle-loadout', onCoopLoadout);
+    if (urlParams.initialMapId !== 'classic_auto') {
+      engine.setSelectedMap(urlParams.initialMapId);
+    }
     void engine.init();
     return () => {
       window.removeEventListener('ww-coop-toggle-loadout', onCoopLoadout);
@@ -146,7 +183,35 @@ export function App(): React.ReactElement {
     };
   }, []);
 
-  const handleStart = (seed: string, mode: GameMode, difficulty: DifficultyId, hologram?: { crisisIds: string[]; metamorphIds: UpgradeMetaphorId[] }) => {
+  const handleSelectMap = (mapId: SelectableMapId) => {
+    setSelectedMapId(mapId);
+    engineRef.current?.setSelectedMap(mapId);
+  };
+
+  const handleLoadLocalMusic = async (file: File): Promise<{ ok: boolean; error?: string; trackName?: string }> => {
+    const engine = engineRef.current;
+    if (!engine) return { ok: false, error: '引擎尚未就绪' };
+    const res = await engine.loadLocalMusicFile(file);
+    if (res.ok) {
+      setLocalMusicName(res.trackName);
+      return { ok: true, trackName: res.trackName };
+    }
+    return { ok: false, error: res.error };
+  };
+
+  const handleUnloadLocalMusic = () => {
+    engineRef.current?.unloadLocalMusic();
+    setLocalMusicName(null);
+  };
+
+  const handleStart = (
+    seed: string,
+    mode: GameMode,
+    difficulty: DifficultyId,
+    hologram?: { crisisIds: string[]; metamorphIds: UpgradeMetaphorId[]; targetBoss?: BossId | 'classic_trio'; ghostCode?: string },
+    resumeIllusive?: IllusiveRunState | null,
+    workshop?: WorkshopStageConfig
+  ) => {
     const clean = seed.trim().toUpperCase() || getDailySeed();
     // Auto-route brand-new players into the zero-death 60s tutorial on first Mode 1 click!
     const actualMode: GameMode =
@@ -160,12 +225,16 @@ export function App(): React.ReactElement {
     setShowGallery(false);
     setShowPoster(false);
     setShowHologramPrep(false);
+    setShowWorkshop(false);
     setShowCoopLobby(false);
     setCoopDisconnect(null);
     engineRef.current?.startRun(clean, actualMode, difficulty, urlParams.initialStage, urlParams.forceMetamorph, {
       richTune: urlParams.richTune,
       startInRest: urlParams.startInRest,
       hologram,
+      workshop,
+      mapId: workshop?.mapId ?? selectedMapId,
+      resumeIllusive,
     });
   };
 
@@ -175,26 +244,42 @@ export function App(): React.ReactElement {
     mode: GameMode,
     difficulty: DifficultyId,
     p1: CoopPlayerProfile,
-    p2: CoopPlayerProfile,
-    crisisIds: string[] = []
+    p2: CoopPlayerProfile | undefined,
+    crisisIds: string[] = [],
+    mapId: SelectableMapId = selectedMapId,
+    p3?: CoopPlayerProfile,
+    workshopCode?: string
   ) => {
     setLastSeedUsed(seed);
     setLastModeUsed(mode);
     setLastDifficulty(difficulty);
+    setSelectedMapId(mapId);
     setShowCoopLobby(false);
+    setShowWorkshop(false);
     setCoopLoadoutOpen(false);
     setCoopInviteCode('');
+    setPendingWorkshopCode('');
     setCoopDisconnect(null);
-    engineRef.current?.startCoopMatch(role, seed, mode, difficulty, p1, p2, crisisIds);
+    engineRef.current?.startCoopMatch(role, seed, mode, difficulty, p1, p2, crisisIds, mapId, p3, workshopCode);
   };
 
   useEffect(() => {
-    if (metaSave.unlockedAchievements.length > prevAchLenRef.current && prevAchLenRef.current > 0) {
+    if (prevAchLenRef.current === null) {
+      prevAchLenRef.current = metaSave.unlockedAchievements.length;
+      return;
+    }
+    if (metaSave.unlockedAchievements.length > prevAchLenRef.current) {
       const latestId = metaSave.unlockedAchievements[metaSave.unlockedAchievements.length - 1];
       const def = ACHIEVEMENTS.find((a) => a.id === latestId);
       if (def) {
-        setAchToast(`🏆 成就解锁：${def.icon} ${def.name}（可领 +${def.rewardAstrite}⭐）`);
-        window.setTimeout(() => setAchToast(null), 3800);
+        setAchToast({
+          id: def.id,
+          text: `🏆 成就解锁：${def.icon} ${def.name}`,
+          rewardAstrite: def.rewardAstrite,
+        });
+        window.setTimeout(() => {
+          setAchToast((cur) => (cur?.id === def.id ? null : cur));
+        }, 6200);
       }
     }
     prevAchLenRef.current = metaSave.unlockedAchievements.length;
@@ -202,9 +287,10 @@ export function App(): React.ReactElement {
 
   const syncMeta = (rawNext: MetaSave) => {
     const newly = evaluateNewAchievements(rawNext);
-    const next = newly.length > 0
+    const merged: MetaSave = newly.length > 0
       ? { ...rawNext, unlockedAchievements: Array.from(new Set([...rawNext.unlockedAchievements, ...newly])) }
       : rawNext;
+    const next: MetaSave = { ...merged, unlockedTitles: getUnlockedTitleIds(merged) };
     saveMetaSave(next);
     setMetaSave(next);
     engineRef.current?.setMetaSave(next);
@@ -250,18 +336,99 @@ export function App(): React.ReactElement {
     syncMeta({ ...metaSave, equippedSkins: { ...metaSave.equippedSkins, [char]: sid } });
   };
 
+  const handleUnlockResonanceNode = (char: CharacterId) => {
+    syncMeta(unlockNextResonanceNode(metaSave, char));
+  };
+
+  const handleExchangeWaveband = (char: CharacterId) => {
+    syncMeta(exchangeAstriteForWaveband(metaSave, char));
+  };
+
+  const handleEquipTitle = (titleId: string | null) => {
+    syncMeta(equipDynamicTitle(metaSave, titleId));
+  };
+
+  const handleChangeSquad = (roster: CharacterId[]) => {
+    if (roster.length !== 3) return;
+    syncMeta({ ...metaSave, squadRoster: roster });
+  };
+
+  const handleTrialUnlockSkin = (char: CharacterId, sid: SkinId) => {
+    const unlockedSkins = Array.from(new Set([...metaSave.unlockedSkins, sid]));
+    syncMeta({
+      ...metaSave,
+      unlockedSkins,
+      equippedSkins: { ...metaSave.equippedSkins, [char]: sid },
+    });
+  };
+
+  const handleTrialUnlockWeapon = (char: CharacterId, wid: WeaponId) => {
+    const nextWeapons = { ...metaSave.weapons, [wid]: Math.max(1, metaSave.weapons[wid] ?? 0) };
+    syncMeta({
+      ...metaSave,
+      weapons: nextWeapons,
+      equippedWeapons: { ...metaSave.equippedWeapons, [char]: wid },
+    });
+  };
+
   const phase = hud?.phase ?? 'menu';
 
   return (
     <div
       className="relative h-screen w-screen overflow-hidden bg-[#a6d482] font-storybook text-ink"
       onContextMenu={(e) => e.preventDefault()}
+      onDragOver={(e) => {
+        if (e.dataTransfer.types.includes('Files')) {
+          e.preventDefault();
+          setIsDraggingAudio(true);
+        }
+      }}
+      onDragLeave={(e) => {
+        if (e.currentTarget === e.target) setIsDraggingAudio(false);
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        setIsDraggingAudio(false);
+        const file = e.dataTransfer.files?.[0];
+        if (file && (/\.(mp3|wav|ogg|m4a|flac)$/i.test(file.name) || file.type.startsWith('audio/'))) {
+          void handleLoadLocalMusic(file);
+        }
+      }}
     >
       <canvas ref={canvasRef} className="block h-full w-full cursor-crosshair" />
 
+      {isDraggingAudio && (
+        <div className="pointer-events-none absolute inset-0 z-50 flex items-center justify-center bg-black/55">
+          <div className="storybook-panel rounded-3xl bg-[#e0f2fe] px-8 py-6 text-center">
+            <div className="text-3xl">🎵</div>
+            <div className="mt-1 text-lg font-black text-[#0369a1]">松开即可载入本地音频（MP3 / WAV / OGG）</div>
+            <div className="text-xs font-bold text-ink-soft">实时分析 20~180Hz 鼓点，触发战场节拍光环与 BEAT PERFECT! +25% 伤害</div>
+          </div>
+        </div>
+      )}
+
+      {settings.showPerfMonitor && hud?.perf && phase === 'playing' && !showCoopLobby && !showSettings && (!hud.illusive || hud.illusive.overlay === 'none') && (
+        <PerfMonitorOverlay perf={hud.perf} />
+      )}
+
       {achToast && (
-        <div className="pointer-events-none absolute left-1/2 top-3 z-50 -translate-x-1/2 animate-pop-in rounded-full border-2 border-ink bg-gradient-to-r from-[#fef08a] to-[#fbcfe8] px-5 py-1.5 text-xs font-black text-ink shadow-card-sm">
-          {achToast}
+        <div
+          data-testid="achievement-toast-banner"
+          className="pointer-events-auto absolute left-1/2 top-3 z-50 flex -translate-x-1/2 items-center gap-2.5 animate-pop-in rounded-full border-[2.5px] border-ink bg-gradient-to-r from-[#fef08a] via-[#fde68a] to-[#fbcfe8] px-4 py-1.5 text-xs font-black text-ink shadow-card-sm"
+        >
+          <span>{achToast.text}</span>
+          {!metaSave.claimedAchievements.includes(achToast.id) && (
+            <button
+              type="button"
+              onClick={() => {
+                handleClaimAchievement(achToast.id);
+                setAchToast(null);
+              }}
+              className="storybook-btn rounded-full bg-[#4ade80] px-2.5 py-0.5 text-[11px] font-black text-[#052e16]"
+            >
+              领取 +{achToast.rewardAstrite}⭐
+            </button>
+          )}
         </div>
       )}
 
@@ -270,16 +437,47 @@ export function App(): React.ReactElement {
           initialSeed={urlParams.initialSeed}
           initialIsChallenge={urlParams.isChallenge}
           metaSave={metaSave}
+          selectedMapId={selectedMapId}
+          onSelectMap={handleSelectMap}
+          onChangeSquad={handleChangeSquad}
           onStart={handleStart}
+          suspendedIllusive={suspendedIllusive}
+          onResumeIllusive={() => {
+            const saved = loadIllusiveSuspendedRun();
+            if (saved) handleStart(saved.seed, 'illusive', lastDifficulty, undefined, saved);
+          }}
           onOpenCoopLobby={() => setShowCoopLobby(true)}
+          onOpenWorkshop={() => setShowWorkshop(true)}
           onOpenHologramPrep={() => setShowHologramPrep(true)}
           onOpenGacha={() => setShowGacha(true)}
           onOpenArmory={() => setShowArmory(true)}
+          onOpenAchievementHall={() => setShowAchievementHall(true)}
           onOpenShop={() => setShowShop(true)}
           onOpenGallery={() => setShowGallery(true)}
           onOpenSettings={() => setShowSettings(true)}
           onStartTutorial={() => handleStart(lastSeedUsed, 'tutorial', 'casual')}
-          onMountResetCamera={() => engineRef.current?.resetCamera()}
+          localMusicName={localMusicName}
+          onLoadLocalMusic={(file) => { void handleLoadLocalMusic(file); }}
+          onMountResetCamera={() => {
+            setSuspendedIllusive(loadIllusiveSuspendedRun());
+            engineRef.current?.resetCamera();
+          }}
+        />
+      )}
+
+      {showWorkshop && phase === 'menu' && (
+        <WorkshopModal
+          onLaunchSolo={(cfg) => {
+            setSelectedMapId(cfg.mapId);
+            handleStart(lastSeedUsed, 'custom_stage', 'inferno', undefined, null, cfg);
+          }}
+          onLaunchCoopWithCode={(code, cfg) => {
+            setSelectedMapId(cfg.mapId);
+            setPendingWorkshopCode(code);
+            setShowWorkshop(false);
+            setShowCoopLobby(true);
+          }}
+          onClose={() => setShowWorkshop(false)}
         />
       )}
 
@@ -288,11 +486,14 @@ export function App(): React.ReactElement {
           net={engineRef.current.coopNet}
           metaSave={metaSave}
           initialSeed={lastSeedUsed}
+          initialMapId={selectedMapId}
           initialInviteRoomCode={coopInviteCode}
+          initialWorkshopCode={pendingWorkshopCode}
           onStartCoopMatch={handleStartCoopMatch}
           onClose={() => {
             setShowCoopLobby(false);
             setCoopInviteCode('');
+            setPendingWorkshopCode('');
           }}
         />
       )}
@@ -328,13 +529,31 @@ export function App(): React.ReactElement {
           save={metaSave}
           onEquipWeapon={handleEquipWeapon}
           onEquipSkin={handleEquipSkin}
+          onTrialUnlockSkin={handleTrialUnlockSkin}
+          onTrialUnlockWeapon={handleTrialUnlockWeapon}
+          onUnlockResonanceNode={handleUnlockResonanceNode}
+          onExchangeWaveband={handleExchangeWaveband}
+          onEquipTitle={handleEquipTitle}
           onClose={() => setShowArmory(false)}
+        />
+      )}
+
+      {showAchievementHall && (
+        <AchievementHallModal
+          save={metaSave}
+          onClaimAchievement={handleClaimAchievement}
+          onClaimAllAchievements={handleClaimAllAchievements}
+          onEquipTitle={handleEquipTitle}
+          onClose={() => setShowAchievementHall(false)}
         />
       )}
 
       {showHologramPrep && phase === 'menu' && (
         <HologramPrepModal
-          onLaunch={(crisisIds, metamorphIds) => handleStart(lastSeedUsed, 'hologram_rush', 'hologram', { crisisIds, metamorphIds })}
+          metaSave={metaSave}
+          onLaunch={(crisisIds, metamorphIds, targetBoss, ghostCode) =>
+            handleStart(lastSeedUsed, 'hologram_rush', 'hologram', { crisisIds, metamorphIds, targetBoss, ghostCode })
+          }
           onClose={() => setShowHologramPrep(false)}
         />
       )}
@@ -357,7 +576,7 @@ export function App(): React.ReactElement {
           onTriggerGrapple={() => engineRef.current?.getInput().triggerGrapple()}
           onTriggerAbsorb={() => engineRef.current?.getInput().triggerAbsorb()}
           onTriggerParry={() => engineRef.current?.getInput().triggerParry()}
-          onTriggerEmote={(idx: EmoteIndex) => engineRef.current?.triggerEmoteHotkey(idx)}
+          onTriggerEmote={(idx: EmoteIndex, char?: CharacterId) => engineRef.current?.triggerEmoteHotkey(idx, char)}
           onBuyRestSkewer={() => engineRef.current?.buyRestSkewer()}
           onBuyRestTuners={() => engineRef.current?.buyRestTuners()}
           onBuyRestRelic={() => engineRef.current?.buyRestRelic()}
@@ -365,14 +584,53 @@ export function App(): React.ReactElement {
           onSkipIntermission={() => engineRef.current?.skipIntermission()}
           onToggleCoopRestReady={() => engineRef.current?.toggleCoopRestReady()}
           onChooseTowerDoor={(door) => (hud.coopActive ? engineRef.current?.voteCoopTowerDoor(door) : engineRef.current?.chooseTowerDoor(door))}
+          onChooseFinaleSupply={(choice: FinaleSupplyChoice) => engineRef.current?.chooseFinaleSupply(choice)}
+          onTriggerPvpveDisrupt={(kind) => engineRef.current?.triggerPvpveDisruption(kind)}
         />
       )}
 
-      {hud && isTouchMode && phase === 'playing' && !hud.intermissionActive && !hud.towerChoosingDoor && !hud.coopLevelUp && engineRef.current && (
+      {hud && isTouchMode && phase === 'playing' && !hud.intermissionActive && !hud.towerChoosingDoor && !hud.finaleSupplyActive && !hud.coopLevelUp && (!hud.illusive || hud.illusive.overlay === 'none') && engineRef.current && (
         <MobileControls
           hud={hud}
           input={engineRef.current.getInput()}
           onTriggerDualUlt={() => engineRef.current?.triggerDualUltimate(false)}
+        />
+      )}
+
+      {hud && phase === 'playing' && hud.mode === 'illusive' && hud.illusive && hud.illusive.overlay === 'map' && (
+        <IllusiveMapModal
+          illusive={hud.illusive}
+          hp={hud.hp}
+          maxHp={hud.maxHp}
+          coopActive={Boolean(hud.coopActive)}
+          onSelectNode={(nid) => engineRef.current?.selectIllusiveMapNode(nid)}
+          onSuspendExit={() => {
+            engineRef.current?.suspendIllusiveToMenu();
+            setSuspendedIllusive(loadIllusiveSuspendedRun());
+          }}
+        />
+      )}
+
+      {hud && phase === 'playing' && hud.mode === 'illusive' && hud.illusive && hud.illusive.overlay === 'event' && (
+        <IllusiveEventModal
+          illusive={hud.illusive}
+          coopActive={Boolean(hud.coopActive)}
+          onChoose={(cid) => engineRef.current?.chooseIllusiveEventOption(cid)}
+          onContinue={() => engineRef.current?.continueAfterIllusiveEvent()}
+        />
+      )}
+
+      {hud && phase === 'playing' && hud.mode === 'illusive' && hud.illusive && (hud.illusive.overlay === 'market' || hud.illusive.overlay === 'camp' || hud.illusive.overlay === 'reward') && (
+        <IllusiveShopCampModal
+          illusive={hud.illusive}
+          hp={hud.hp}
+          maxHp={hud.maxHp}
+          coopActive={Boolean(hud.coopActive)}
+          coopRole={hud.coopRole ?? 'none'}
+          onBuyMarketItem={(id) => engineRef.current?.buyIllusiveMarketItem(id)}
+          onCampAction={(k, rid) => engineRef.current?.chooseIllusiveCampAction(k, rid)}
+          onFinishShopOrCamp={() => engineRef.current?.finishIllusiveShopOrCamp()}
+          onPickRewardRelic={(rid) => engineRef.current?.pickIllusiveRewardRelic(rid)}
         />
       )}
 
@@ -396,6 +654,9 @@ export function App(): React.ReactElement {
           onToggleDummy={() => engineRef.current?.summonOrResetDummy()}
           onSpawnEcho={(id) => engineRef.current?.spawnTrainingEcho(id)}
           onStartHecateDrill={() => engineRef.current?.startHecateDrill()}
+          onStartLoreleiDrill={() => engineRef.current?.startLoreleiDrill()}
+          onStartCrownlessDrill={() => engineRef.current?.startCrownlessDrill()}
+          onStartJueDrill={() => engineRef.current?.startJueDrill()}
           onClearArena={() => engineRef.current?.clearTrainingArena()}
         />
       )}
@@ -417,6 +678,7 @@ export function App(): React.ReactElement {
             heroStats={hud.heroStats}
             lastTuneFeedback={hud.lastTuneFeedback}
             onAutoEquip={() => engineRef.current?.autoEquipOptimal()}
+            onAutoEquipSonata={(sid) => engineRef.current?.autoEquipSonata(sid)}
             onToggleEquip={(uid) => engineRef.current?.toggleEquipEcho(uid)}
             onPromoteMain={(uid) => engineRef.current?.promoteMainEcho(uid)}
             onTuneEcho={(uid) => engineRef.current?.tuneEcho(uid) ?? null}
@@ -457,7 +719,15 @@ export function App(): React.ReactElement {
           summary={hud.summary}
           onOpenPoster={() => setShowPoster(true)}
           onContinueEndless={() => engineRef.current?.continueEndless()}
-          onRestart={() => handleStart(lastSeedUsed, lastModeUsed, lastDifficulty)}
+          onRestart={() => {
+            if (hud.summary?.coopSummary || lastModeUsed === 'pvpve_race') {
+              setCoopLoadoutOpen(false);
+              engineRef.current?.returnToMenu();
+              setShowCoopLobby(true);
+              return;
+            }
+            handleStart(lastSeedUsed, lastModeUsed, lastDifficulty);
+          }}
           onMenu={() => {
             setCoopLoadoutOpen(false);
             engineRef.current?.returnToMenu();
@@ -485,6 +755,10 @@ export function App(): React.ReactElement {
         <SettingsModal
           settings={settings}
           metaSave={metaSave}
+          localMusicName={localMusicName}
+          gamepadName={hud?.gamepadConnected ?? null}
+          onLoadLocalMusic={handleLoadLocalMusic}
+          onUnloadLocalMusic={handleUnloadLocalMusic}
           onImportSave={(next) => syncMeta(next)}
           onChange={(next) => { setSettings(next); engineRef.current?.updateSettings(next); }}
           onClose={() => setShowSettings(false)}

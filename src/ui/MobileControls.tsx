@@ -42,6 +42,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
   const [skillCharge, setSkillCharge] = useState(0);
 
   const dodgePointerId = useRef<number | null>(null);
+  const tacticalPointerId = useRef<number | null>(null);
 
   useEffect(() => {
     let raf = 0;
@@ -62,6 +63,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
       input.setTouchAttackDown(false);
       input.setTouchSkillDown(false);
       input.setTouchDodgeDown(false);
+      input.setTouchTacticalDown(false);
       input.setTouchRescueDown(false);
     };
   }, [input]);
@@ -160,16 +162,51 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
     input.setTouchDodgeDown(false);
   };
 
-  const isPhoebe = hud.leader === 'phoebe';
+  // --- Tactical (RMB) Tap / Hold Button (supports Zani Hold-Guard & Release-Parry!) ---
+  const onTacticalDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (tacticalPointerId.current !== null) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    tacticalPointerId.current = e.pointerId;
+    input.setTouchTacticalDown(true);
+  };
+
+  const onTacticalUp = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (tacticalPointerId.current !== e.pointerId) return;
+    e.preventDefault();
+    tacticalPointerId.current = null;
+    input.setTouchTacticalDown(false);
+  };
+
+  const leader = hud.leader;
+  const isPhoebe = leader === 'phoebe';
+  const isPhrolova = leader === 'phrolova';
+  const isZani = leader === 'zani';
+  const isShorekeeper = leader === 'shorekeeper';
   const mainEcho = hud.equippedEchoes[0] ?? null;
   const notesFull = hud.phrolovaNotes.length >= 6;
   const prayerFull = hud.phoebePrayer >= 100;
-  const eCd = isPhoebe ? hud.phoebeSkillCd : (hud.requiemReady ? 0 : hud.phrolovaSkillCd);
-  const rmbCd = isPhoebe ? (hud.phoebeShieldActive ? 0 : hud.phoebeShieldCd) : hud.phrolovaWaltzCd;
-  const rCd = isPhoebe ? hud.phoebeLibCd : hud.phrolovaLibCd;
+  const eCd = isPhoebe
+    ? hud.phoebeSkillCd
+    : isPhrolova
+      ? (hud.requiemReady ? 0 : hud.phrolovaSkillCd)
+      : isZani
+        ? hud.zaniSkillCd
+        : hud.shorekeeperSkillCd;
+  const rmbCd = isPhoebe
+    ? (hud.phoebeShieldActive ? 0 : hud.phoebeShieldCd)
+    : isPhrolova
+      ? hud.phrolovaWaltzCd
+      : isZani
+        ? (hud.zaniGuardActive ? 0 : hud.zaniGuardCd)
+        : (hud.shorekeeperShieldActive ? 0 : hud.shorekeeperShieldCd);
+  const rCd = isPhoebe ? hud.phoebeLibCd : isPhrolova ? hud.phrolovaLibCd : isZani ? hud.zaniLibCd : hud.shorekeeperLibCd;
   const dualReady = hud.dualUltCharge >= 100;
-  const atkRingColor = isPhoebe ? '#fde047' : '#ff2a55';
-  const staminaRatio = Math.max(0, Math.min(1, hud.phoebeStamina / 100));
+  const atkRingColor = isPhoebe ? '#fde047' : isZani ? '#f97316' : isShorekeeper ? '#38bdf8' : '#ff2a55';
+  const activeGliding = isPhoebe ? hud.phoebeGliding : isShorekeeper ? hud.shorekeeperGliding : false;
+  const activeStamina = isPhoebe ? hud.phoebeStamina : isShorekeeper ? hud.shorekeeperStamina : 100;
+  const staminaRatio = Math.max(0, Math.min(1, activeStamina / 100));
 
   return (
     <div className="pointer-events-none absolute inset-0 z-20 select-none" style={{ touchAction: 'none' }}>
@@ -281,7 +318,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
           onPointerUp={onAtkUp}
           onPointerCancel={onAtkUp}
           className={`pointer-events-auto storybook-btn absolute bottom-1 right-1 flex h-[74px] w-[74px] flex-col items-center justify-center rounded-full ${
-            (!isPhoebe && notesFull) ? 'animate-pulse bg-[#fb7185] text-white' :
+            (isPhrolova && notesFull) || (isZani && hud.zaniBerserkSec > 0) ? 'animate-pulse bg-[#fb7185] text-white' :
             (isPhoebe && prayerFull) ? 'animate-pulse bg-[#fde047] text-ink' :
             'bg-white/95 text-ink'
           }`}
@@ -303,38 +340,38 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
               />
             )}
           </svg>
-          <span className="text-sm font-black leading-none">{!isPhoebe && notesFull ? '重击' : '普攻'}</span>
+          <span className="text-sm font-black leading-none">{isPhrolova && notesFull ? '重击' : isZani && hud.zaniBerserkSec > 0 ? '大剑' : '普攻'}</span>
           <span className="mt-0.5 text-[9px] font-black opacity-80">
-            {isPhoebe ? (prayerFull ? '长按赦罪' : '长按星辉') : (notesFull ? '谱曲终末' : '长按蓄力')}
+            {isPhoebe ? (prayerFull ? '长按赦罪' : '长按星辉') : isPhrolova ? (notesFull ? '谱曲终末' : '长按蓄力') : isZani ? (hud.zaniBerserkSec > 0 ? '烈焰三连' : '重盾蓄力') : '星芒聚怪'}
           </span>
         </button>
 
-        {/* 2. Dodge / Phoebe Broom-Staff Glide (Left of Attack, 54x54) */}
+        {/* 2. Dodge / Phoebe Glide / Shorekeeper Butterfly Glide (Left of Attack, 54x54) */}
         <button
           type="button"
           onPointerDown={onDodgeDown}
           onPointerUp={onDodgeUp}
           onPointerCancel={onDodgeUp}
           className={`pointer-events-auto storybook-btn absolute bottom-1 right-[84px] flex h-[54px] w-[54px] flex-col items-center justify-center overflow-hidden rounded-full ${
-            hud.phoebeGliding ? 'bg-[#fef08a] ring-2 ring-[#ca8a04]' : 'bg-[#dcfce7]/95'
+            activeGliding ? (isShorekeeper ? 'bg-[#bae6fd] ring-2 ring-[#0284c7]' : 'bg-[#fef08a] ring-2 ring-[#ca8a04]') : 'bg-[#dcfce7]/95'
           }`}
           style={{ touchAction: 'none' }}
         >
-          {isPhoebe && (hud.phoebeGliding || hud.phoebeStamina < 99) && (
+          {(isPhoebe || isShorekeeper) && (activeGliding || activeStamina < 99) && (
             <svg className="pointer-events-none absolute inset-0 h-full w-full -rotate-90" viewBox="0 0 60 60">
               <circle
                 cx="30"
                 cy="30"
                 r="26"
                 fill="none"
-                stroke={staminaRatio > 0.25 ? '#eab308' : '#ef4444'}
+                stroke={staminaRatio > 0.25 ? (isShorekeeper ? '#38bdf8' : '#eab308') : '#ef4444'}
                 strokeWidth="4"
                 strokeDasharray={163}
                 strokeDashoffset={163 * (1 - staminaRatio)}
               />
             </svg>
           )}
-          <span className="text-[11px] font-black leading-none text-[#14532d]">{isPhoebe ? '闪/滑' : '闪避'}</span>
+          <span className="text-[11px] font-black leading-none text-[#14532d]">{isPhoebe ? '闪/滑' : isShorekeeper ? '闪/蝶' : '闪避'}</span>
           {hud.dodgeCooldownSec > 0.05 && (
             <span className="absolute inset-0 flex items-center justify-center bg-black/50 font-mono text-[11px] font-black text-white">
               {hud.dodgeCooldownSec.toFixed(1)}
@@ -357,15 +394,17 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
           <span className="mt-0.5 text-[8px] font-black text-[#92400e]">{hud.hasParryThreatNear ? '按!' : '逆势'}</span>
         </button>
 
-        {/* 4. E Skill (Tap / Hold Confession / Requiem Cross Slash, 54x54) */}
+        {/* 4. E Skill (Tap / Hold Confession / Requiem / Zani Blaze / Shorekeeper Butterflies, 54x54) */}
         <button
           type="button"
           onPointerDown={onSkillDown}
           onPointerUp={onSkillUp}
           onPointerCancel={onSkillUp}
           className={`pointer-events-auto storybook-btn absolute bottom-[68px] right-[88px] flex h-[54px] w-[54px] flex-col items-center justify-center overflow-hidden rounded-full ${
-            (!isPhoebe && hud.requiemReady) ? 'animate-pulse bg-[#ff2a55] text-white ring-2 ring-[#fde047]' :
+            (isPhrolova && hud.requiemReady) ? 'animate-pulse bg-[#ff2a55] text-white ring-2 ring-[#fde047]' :
             (isPhoebe && prayerFull) ? 'animate-pulse bg-[#7dd3fc] text-ink ring-2 ring-[#0284c7]' :
+            isZani ? 'bg-[#fed7aa]/95 text-ink' :
+            isShorekeeper ? 'bg-[#bae6fd]/95 text-ink' :
             'bg-[#dbeafe]/95 text-ink'
           }`}
           style={{ touchAction: 'none' }}
@@ -377,25 +416,29 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
           )}
           <span className="text-[11px] font-black leading-none">E</span>
           <span className="mt-0.5 text-[8px] font-black leading-none">
-            {isPhoebe ? (hud.phoebeMirrorActive ? '瞬移' : prayerFull ? '长按告解' : '镜环') : (hud.requiemReady ? '安魂斩' : '重世')}
+            {isPhoebe ? (hud.phoebeMirrorActive ? '瞬移' : prayerFull ? '长按告解' : '镜环') : isPhrolova ? (hud.requiemReady ? '安魂斩' : '重世') : isZani ? '引爆' : '星蝶'}
           </span>
           {eCd > 0.05 && (
             <span className="absolute inset-0 flex items-center justify-center bg-black/55 font-mono text-xs font-black text-white">{eCd.toFixed(1)}</span>
           )}
         </button>
 
-        {/* 5. Tactical Skill (RMB: Phoebe Dome Shield / Phrolova Crimson Waltz, 52x52) */}
+        {/* 5. Tactical Skill (RMB: Phoebe Shield / Phrolova Waltz / Zani Hold-Guard Parry / Shorekeeper Lattice, 52x52) */}
         <button
           type="button"
-          onPointerDown={(e) => { e.preventDefault(); e.stopPropagation(); input.triggerTactical(); }}
+          onPointerDown={onTacticalDown}
+          onPointerUp={onTacticalUp}
+          onPointerCancel={onTacticalUp}
           className={`pointer-events-auto storybook-btn absolute bottom-[88px] right-[18px] flex h-[52px] w-[52px] flex-col items-center justify-center overflow-hidden rounded-full ${
-            isPhoebe && hud.phoebeShieldActive ? 'animate-pulse bg-[#fde047] ring-2 ring-[#d97706]' :
-            isPhoebe ? 'bg-[#fef9c3]/95' : 'bg-[#fecdd3]/95'
+            (isPhoebe && hud.phoebeShieldActive) || (isZani && hud.zaniGuardActive) ? 'animate-pulse bg-[#fde047] ring-2 ring-[#d97706]' :
+            isPhoebe ? 'bg-[#fef9c3]/95' : isZani ? 'bg-[#ffedd5]/95' : isShorekeeper ? 'bg-[#e0f2fe]/95' : 'bg-[#fecdd3]/95'
           }`}
           style={{ touchAction: 'none' }}
         >
-          <span className="text-[10px] font-black leading-none text-ink">{isPhoebe ? (hud.phoebeShieldActive ? '引爆' : '光盾') : '华尔兹'}</span>
-          <span className="mt-0.5 text-[8px] font-bold text-ink-soft">战术</span>
+          <span className="text-[10px] font-black leading-none text-ink">
+            {isPhoebe ? (hud.phoebeShieldActive ? '引爆' : '光盾') : isPhrolova ? '华尔兹' : isZani ? (hud.zaniGuardActive ? '举盾!' : '盾反') : '星盾'}
+          </span>
+          <span className="mt-0.5 text-[8px] font-bold text-ink-soft">{isZani ? '长按' : '战术'}</span>
           {rmbCd > 0.05 && (
             <span className="absolute inset-0 flex items-center justify-center bg-black/55 font-mono text-xs font-black text-white">{rmbCd.toFixed(1)}</span>
           )}
@@ -424,15 +467,17 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
           type="button"
           onPointerDown={(e) => { e.preventDefault(); e.stopPropagation(); input.triggerLiberation(); }}
           className={`pointer-events-auto storybook-btn absolute bottom-[148px] right-[52px] flex h-[52px] w-[52px] flex-col items-center justify-center overflow-hidden rounded-full ${
-            (!isPhoebe && hud.phrolovaTuned && !hud.phrolovaMaestroActive)
+            (isPhrolova && hud.phrolovaTuned && !hud.phrolovaMaestroActive) || (isZani && hud.zaniBlaze >= 60)
               ? 'animate-pulse bg-[#fb7185] text-white ring-2 ring-[#fde047]'
-              : 'bg-[#ffe4e6]/95 text-phrolova'
+              : isShorekeeper
+                ? 'bg-[#e0f2fe]/95 text-[#0369a1]'
+                : 'bg-[#ffe4e6]/95 text-phrolova'
           }`}
           style={{ touchAction: 'none' }}
         >
           <span className="text-[11px] font-black leading-none">R</span>
           <span className="mt-0.5 text-[8px] font-black leading-none">
-            {isPhoebe ? '誓愿' : hud.phrolovaMaestroActive ? '谢幕' : '赫卡忒'}
+            {isPhoebe ? '誓愿' : isPhrolova ? (hud.phrolovaMaestroActive ? '谢幕' : '赫卡忒') : isZani ? '烈焰剑' : '星域'}
           </span>
           {rCd > 0.05 && (
             <span className="absolute inset-0 flex items-center justify-center bg-black/55 font-mono text-xs font-black text-white">{rCd.toFixed(0)}</span>

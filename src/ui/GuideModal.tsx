@@ -12,29 +12,29 @@ const KEY_GROUPS = [
     accent: '#dbeafe',
     items: [
       { key: 'WASD / 方向键', desc: '360° 移动领队' },
-      { key: 'Shift', desc: '短按闪避（极限时停）· 菲比长按御杖滑行' },
-      { key: 'T', desc: '钩锁锚点飞跃 · 破韧 Boss 锁头下落猛击（菲比触发圣剑雨）' },
+      { key: 'Shift', desc: '短按闪避（极限时停）· 菲比御杖滑行 / 守岸人长按化蝶穿行' },
+      { key: 'T', desc: '钩锁锚点飞跃 · 破韧 Boss 锁头下落猛击' },
     ],
   },
   {
     title: '核心战斗',
     accent: '#ffe4e6',
     items: [
-      { key: '左键', desc: '三段普攻（镜环内第4击圣剑雨）· 长按强化重击/谱曲终末' },
-      { key: '右键 (RMB)', desc: '战术技：菲比棱镜壁垒(再按引爆光羽) / 弗洛洛绯红华尔兹' },
-      { key: 'E', desc: '菲比镜环/告解 · 弗洛洛重世/梦呓（大招期E触发安魂交叉斩！）' },
-      { key: 'R / G', desc: 'R 单人解放 · G 双人合体终结技「圣光与终末·交响核爆」' },
+      { key: '左键', desc: '三段普攻（赞妮大剑狂暴三连斩 / 守岸人追踪星芒）' },
+      { key: '右键 (RMB)', desc: '战术技：菲比光盾 / 弗洛洛华尔兹 / 赞妮长按盾反 / 守岸人星盾' },
+      { key: 'E', desc: '菲比镜环 / 弗洛洛重世 / 赞妮引爆光噪×2 / 守岸人星蝶回血' },
+      { key: 'R / G', desc: 'R 单人解放（赞妮大剑狂暴 / 守岸人三阶免死星域）· G 合体技' },
       { key: 'Space', desc: '黄白双圈重合瞬间「逆势回击」弹反破韧' },
     ],
   },
   {
-    title: '声骸与切人',
+    title: '三人合轴与声骸',
     accent: '#fef9c3',
     items: [
-      { key: '1 / 2 / Tab', desc: '切换领队（协奏 100% 触发延奏+变奏）' },
+      { key: '1 / 2 / 3 / Tab', desc: '三人小队瞬切合轴（原角色留场打完脱手技能！）' },
       { key: 'Q', desc: '释放主声骸技（赫卡忒在场额外追击）' },
       { key: 'F / C', desc: 'F 吸收掉落声骸 · C 配装/调谐/5合1融合' },
-      { key: 'H / V / F1~F6', desc: 'H 指南速查 · V/F1~F6 整活表情' },
+      { key: 'H / V / F1~F6', desc: 'H 指南速查 · V 20枚全角色表情轮盘' },
     ],
   },
 ];
@@ -82,7 +82,7 @@ export const GuideModal: React.FC<GuideModalProps> = ({ onClose }) => {
           {/* Right: 3-Step Foolproof Combos + Mode & Meta Primer */}
           <div className="flex flex-col gap-2">
             <div className="flex items-center gap-1.5 text-sm font-black text-ink">
-              <Sparkles className="h-4 w-4 text-[#d97706]" />双角色 3 步傻瓜连招口诀
+              <Sparkles className="h-4 w-4 text-[#d97706]" />全 4 角色核心连招 &amp; 光噪国家队合轴
             </div>
 
             <div className="flex flex-col gap-2 rounded-2xl border-2 border-ink bg-[#eff6ff] p-3">
@@ -113,6 +113,27 @@ export const GuideModal: React.FC<GuideModalProps> = ({ onClose }) => {
                 <li className="rounded-lg bg-white px-2.5 py-1">2. 6 音符亮起后长按 <kbd className="rounded border border-ink bg-cream px-1">左键</kbd> 释放【谱曲终末】进入定音</li>
                 <li className="rounded-lg bg-white px-2.5 py-1">3. 按 <kbd className="rounded border border-ink bg-[#ffe4e6] px-1">R</kbd> 召唤赫卡忒，切菲比站场每按 <kbd className="rounded border border-ink bg-[#f3e8ff] px-1">Q</kbd> 触发追击！</li>
               </ol>
+            </div>
+
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <div className="flex flex-col gap-1 rounded-2xl border-2 border-ink bg-[#fff7ed] p-2.5">
+                <div className="flex items-center gap-1.5">
+                  <img src={getEmoteUrl('zani', 1)} alt="赞妮" className="h-9 w-9 rounded-lg border border-ink bg-white object-contain" />
+                  <div>
+                    <div className="text-xs font-black text-[#c2410c]">赞妮 · 盾反大剑狂暴</div>
+                    <div className="text-[9px] font-bold text-ink-soft">长按右键盾反 → E引爆菲比光噪 → R大剑狂暴！</div>
+                  </div>
+                </div>
+              </div>
+              <div className="flex flex-col gap-1 rounded-2xl border-2 border-ink bg-[#f0f9ff] p-2.5">
+                <div className="flex items-center gap-1.5">
+                  <img src={getEmoteUrl('shorekeeper', 0)} alt="守岸人" className="h-9 w-9 rounded-lg border border-ink bg-white object-contain" />
+                  <div>
+                    <div className="text-xs font-black text-[#0369a1]">守岸人 · 三阶免死星域</div>
+                    <div className="text-[9px] font-bold text-ink-soft">R展开星域 → 变奏切人进化至3阶 → Shift长按化蝶！</div>
+                  </div>
+                </div>
+              </div>
             </div>
 
             <div className="rounded-2xl border-2 border-ink bg-[#fefce8] p-2.5 text-[10px] font-bold leading-relaxed text-ink-soft">

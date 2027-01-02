@@ -108,11 +108,11 @@ export const GachaModal: React.FC<GachaModalProps> = ({ save, onUpdateSave, onCl
   };
 
   return (
-    <div className="pointer-events-auto absolute inset-0 z-50 flex items-center justify-center bg-[#140e24]/86 p-4">
+    <div className="pointer-events-auto absolute inset-0 z-50 flex items-center justify-center bg-[#140e24]/85 p-4">
       <div className="storybook-panel flex max-h-[92vh] w-full max-w-5xl flex-col gap-3 rounded-[32px] p-5 animate-pop-in">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 className="text-xl font-black text-ink">🌠 星声唤取工坊（6 把官方武器 &amp; 8 套立绘涂装）</h2>
+            <h2 className="text-xl font-black text-ink">🌠 星声唤取工坊（8 把专属武器 &amp; 16 套立绘涂装 · 含赞妮 / 守岸人）</h2>
             <div className="text-xs font-bold text-ink-soft">
               持有星声：<span className="font-black text-[#d97706]">⭐ {save.astrite}</span> · 距 4★ 保底 <span className="font-black text-[#9333ea]">{Math.max(1, 10 - save.pity4)}</span> 抽 · 距 5★ 硬保底 <span className="font-black text-[#dc2626]">{Math.max(1, 30 - save.pity5)}</span> 抽 · 累计 {save.totalPulls} 抽
             </div>
@@ -161,10 +161,12 @@ export const GachaModal: React.FC<GachaModalProps> = ({ save, onUpdateSave, onCl
               const is5 = r.rarity === 5;
               const imgUrl = r.kind === 'weapon' ? getWeaponUrl(r.id as WeaponId) : getSkinUrl(r.id as SkinId);
               const sub = r.kind === 'skin'
-                ? `${SKIN_DEFS[r.id as SkinId].tag} · 全身涂装`
+                ? r.wavebandCount
+                  ? `重复转化 → +${r.wavebandCount} 共鸣波段!`
+                  : `${SKIN_DEFS[r.id as SkinId].tag} · 全身涂装`
                 : r.overflowAstrite
-                  ? `R5溢出 +${r.overflowAstrite}⭐`
-                  : `精炼 R${r.refineLevel}`;
+                  ? `R5溢出 +${r.overflowAstrite}⭐${r.wavebandCount ? ` +${r.wavebandCount}波段` : ''}`
+                  : `精炼 R${r.refineLevel}${r.wavebandCount ? ` · +${r.wavebandCount}共鸣波段` : ''}`;
               return (
                 <div key={i} className={`flex flex-col items-center justify-between rounded-2xl border-[3px] p-2 text-center ${is5 ? 'border-[#facc15] bg-gradient-to-b from-[#fef08a] to-[#fde68a]' : 'border-[#a855f7] bg-[#f3e8ff]'}`}>
                   <div className="flex w-full justify-between text-[9px] font-black">

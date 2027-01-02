@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Check, Copy, Download, X } from 'lucide-react';
 import type { LoadedAssets } from '../engine/AssetLoader';
-import { generateSharePosterDataUrl } from '../game/PosterGenerator';
+import { generateSharePosterDataUrlAsync } from '../game/PosterGenerator';
 import type { RunSummary } from '../game/types';
 
 interface SharePosterModalProps {
@@ -15,7 +15,13 @@ export const SharePosterModal: React.FC<SharePosterModalProps> = ({ summary, ass
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
-    setDataUrl(generateSharePosterDataUrl(summary, assets));
+    let alive = true;
+    void generateSharePosterDataUrlAsync(summary, assets).then((url) => {
+      if (alive) setDataUrl(url);
+    });
+    return () => {
+      alive = false;
+    };
   }, [summary, assets]);
 
   const handleDownload = () => {

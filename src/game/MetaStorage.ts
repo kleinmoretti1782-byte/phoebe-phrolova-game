@@ -1,8 +1,11 @@
 import { mapSkinId, mapWeaponId } from './CosmeticsCatalog';
-import { evaluateNewAchievements } from './GachaDataBank';
+import { evaluateNewAchievements, getUnlockedTitleIds } from './GachaDataBank';
 import { compareStyleRank } from './StyleSystem';
 import { isTouchMobileDevice } from '../utils/device';
-import type { EchoId, GameSettings, MetaSave, MetaUpgrades, RunSummary, SkinId, WeaponId } from './types';
+import { WAVEBAND_EXCHANGE_ASTRITE } from '../systems/ResonanceChain';
+import { DYNAMIC_TITLE_MAP } from '../systems/Achievements';
+import { normalizeSonataId } from '../systems/EchoSonata';
+import type { CharacterId, EchoId, GameSettings, MetaSave, MetaUpgrades, RunSummary, SkinId, SonataId, WeaponId } from './types';
 
 const SAVE_KEY = 'phoebe_phrolova_wuwa_v3';
 const SETTINGS_KEY = 'phoebe_phrolova_settings_v1';
@@ -29,7 +32,7 @@ export const META_UPGRADE_DEFS: MetaUpgradeDef[] = [
 
 export function defaultMetaSave(): MetaSave {
   return {
-    schemaVersion: 3,
+    schemaVersion: 5,
     hasCompletedTutorial: false,
     tickets: 80,
     astrite: 0,
@@ -39,9 +42,19 @@ export function defaultMetaSave(): MetaSave {
     pity5: 0,
     totalPulls: 0,
     weapons: {},
-    equippedWeapons: { phoebe: null, phrolova: null },
-    unlockedSkins: ['phoebe_default', 'phrolova_default'],
-    equippedSkins: { phoebe: 'phoebe_default', phrolova: 'phrolova_default' },
+    equippedWeapons: { phoebe: null, phrolova: null, zani: null, shorekeeper: null },
+    unlockedSkins: ['phoebe_default', 'phrolova_default', 'zani_default', 'shorekeeper_default'],
+    equippedSkins: {
+      phoebe: 'phoebe_default',
+      phrolova: 'phrolova_default',
+      zani: 'zani_default',
+      shorekeeper: 'shorekeeper_default',
+    },
+    squadRoster: ['phoebe', 'zani', 'shorekeeper'],
+    resonanceChains: { phoebe: 0, phrolova: 0, zani: 0, shorekeeper: 0 },
+    resonanceWavebands: { phoebe: 0, phrolova: 0, zani: 0, shorekeeper: 0 },
+    unlockedTitles: [],
+    equippedTitleId: null,
     unlockedAchievements: [],
     claimedAchievements: [],
     cumulativeStats: {
@@ -57,6 +70,22 @@ export function defaultMetaSave(): MetaSave {
       hecateKills: 0,
       maxStyleS: false,
       fourParryStreak: 0,
+      trainingVisits: 0,
+      crownlessFiveParry: false,
+      maxRunQuickSwaps: 0,
+      maxSingleHit: 0,
+      staggeredBossIds: [],
+      seenIllusiveEventIds: [],
+      maxIllusiveGoldRelics: 0,
+      visitedMapIds: [],
+      activatedSonata5Ids: [],
+      coopMatches: 0,
+      coopRescues: 0,
+      coopOverloads: 0,
+      coopIllusiveRuns: 0,
+      coopTwinHeroes: false,
+      coopEmotesSent: 0,
+      skewerOrFireworkBossKill: false,
     },
     totalRuns: 0,
     totalKills: 0,
@@ -65,6 +94,12 @@ export function defaultMetaSave(): MetaSave {
     hologramClears: 0,
     hologramBestStars: 0,
     hologramBestTimeSec: 0,
+    hologramBossRecords: {},
+    finaleRushClears: 0,
+    finaleRushBestTimeSec: 0,
+    coopFinaleRushBestTimeSec: 0,
+    illusiveClears: 0,
+    illusiveBestFloor: 0,
     coopHologramBestStars: 0,
     coopHologramBestTimeSec: 0,
     towerBestFloor: 0,
@@ -89,9 +124,11 @@ export function defaultSettings(): GameSettings {
     showDamageNumbers: true,
     screenShake: true,
     showComboHints: true,
+    showPerfMonitor: false,
     vfxQuality: mobile ? 'standard' : 'ultra',
     teammateVfxOpacity: 0.75,
     controlMode: 'auto',
+    gamepadVibration: true,
   };
 }
 
@@ -112,27 +149,71 @@ export function deepMergeMetaSave(parsed: Partial<MetaSave>): MetaSave {
     new Set([
       'phoebe_default' as SkinId,
       'phrolova_default' as SkinId,
+      'zani_default' as SkinId,
+      'shorekeeper_default' as SkinId,
       ...rawSkins.map((s) => mapSkinId(s, 'phoebe_default')),
     ])
   );
-  return {
+  const validChars = new Set<CharacterId>(['phoebe', 'phrolova', 'zani', 'shorekeeper']);
+  const rawSquad = Array.isArray(parsed.squadRoster)
+    ? Array.from(new Set(parsed.squadRoster.filter((c): c is CharacterId => validChars.has(c as CharacterId))))
+    : [];
+  const finalSquad: CharacterId[] = rawSquad.length === 3 ? rawSquad : [...base.squadRoster];
+  const clampChain = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.min(6, Math.floor(v))) : 0);
+  const clampBand = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.floor(v)) : 0);
+  const rawSonatas = Array.isArray(parsed.cumulativeStats?.activatedSonata5Ids)
+    ? Array.from(new Set(parsed.cumulativeStats!.activatedSonata5Ids.map((s) => normalizeSonataId(s))))
+    : [];
+  const mergedBase: MetaSave = {
     ...base,
     ...parsed,
-    schemaVersion: 3,
+    schemaVersion: 5,
     upgrades: { ...base.upgrades, ...(parsed.upgrades ?? {}) },
     weapons: migratedWeapons,
     equippedWeapons: {
       phoebe: mapWeaponId(parsed.equippedWeapons?.phoebe),
       phrolova: mapWeaponId(parsed.equippedWeapons?.phrolova),
+      zani: mapWeaponId(parsed.equippedWeapons?.zani),
+      shorekeeper: mapWeaponId(parsed.equippedWeapons?.shorekeeper),
     },
     unlockedSkins: migratedSkins,
     equippedSkins: {
       phoebe: mapSkinId(parsed.equippedSkins?.phoebe, 'phoebe_default'),
       phrolova: mapSkinId(parsed.equippedSkins?.phrolova, 'phrolova_default'),
+      zani: mapSkinId(parsed.equippedSkins?.zani, 'zani_default'),
+      shorekeeper: mapSkinId(parsed.equippedSkins?.shorekeeper, 'shorekeeper_default'),
     },
+    resonanceChains: {
+      phoebe: clampChain(parsed.resonanceChains?.phoebe),
+      phrolova: clampChain(parsed.resonanceChains?.phrolova),
+      zani: clampChain(parsed.resonanceChains?.zani),
+      shorekeeper: clampChain(parsed.resonanceChains?.shorekeeper),
+    },
+    resonanceWavebands: {
+      phoebe: clampBand(parsed.resonanceWavebands?.phoebe),
+      phrolova: clampBand(parsed.resonanceWavebands?.phrolova),
+      zani: clampBand(parsed.resonanceWavebands?.zani),
+      shorekeeper: clampBand(parsed.resonanceWavebands?.shorekeeper),
+    },
+    unlockedTitles: Array.isArray(parsed.unlockedTitles) ? parsed.unlockedTitles.filter((t) => Boolean(DYNAMIC_TITLE_MAP[t])) : [],
+    equippedTitleId: parsed.equippedTitleId && DYNAMIC_TITLE_MAP[parsed.equippedTitleId] ? parsed.equippedTitleId : null,
+    hologramBossRecords: { ...(parsed.hologramBossRecords ?? {}) },
+    finaleRushClears: typeof parsed.finaleRushClears === 'number' ? parsed.finaleRushClears : 0,
+    finaleRushBestTimeSec: typeof parsed.finaleRushBestTimeSec === 'number' ? parsed.finaleRushBestTimeSec : 0,
+    coopFinaleRushBestTimeSec: typeof parsed.coopFinaleRushBestTimeSec === 'number' ? parsed.coopFinaleRushBestTimeSec : 0,
+    illusiveClears: typeof parsed.illusiveClears === 'number' ? parsed.illusiveClears : 0,
+    illusiveBestFloor: typeof parsed.illusiveBestFloor === 'number' ? parsed.illusiveBestFloor : 0,
+    squadRoster: finalSquad,
     unlockedAchievements: Array.isArray(parsed.unlockedAchievements) ? parsed.unlockedAchievements : [],
     claimedAchievements: Array.isArray(parsed.claimedAchievements) ? parsed.claimedAchievements : [],
-    cumulativeStats: { ...base.cumulativeStats, ...(parsed.cumulativeStats ?? {}) },
+    cumulativeStats: {
+      ...base.cumulativeStats,
+      ...(parsed.cumulativeStats ?? {}),
+      activatedSonata5Ids: rawSonatas as SonataId[],
+      staggeredBossIds: Array.isArray(parsed.cumulativeStats?.staggeredBossIds) ? parsed.cumulativeStats!.staggeredBossIds : [],
+      seenIllusiveEventIds: Array.isArray(parsed.cumulativeStats?.seenIllusiveEventIds) ? parsed.cumulativeStats!.seenIllusiveEventIds : [],
+      visitedMapIds: Array.isArray(parsed.cumulativeStats?.visitedMapIds) ? parsed.cumulativeStats!.visitedMapIds : [],
+    },
     discoveredEchoes: Array.isArray(parsed.discoveredEchoes)
       ? Array.from(new Set([...base.discoveredEchoes, ...parsed.discoveredEchoes]))
       : base.discoveredEchoes,
@@ -140,6 +221,11 @@ export function deepMergeMetaSave(parsed: Partial<MetaSave>): MetaSave {
     defeatedBosses: Array.isArray(parsed.defeatedBosses) ? parsed.defeatedBosses : [],
     highScores: Array.isArray(parsed.highScores) ? parsed.highScores : [],
   };
+  mergedBase.unlockedTitles = getUnlockedTitleIds(mergedBase);
+  if (mergedBase.equippedTitleId && !mergedBase.unlockedTitles.includes(mergedBase.equippedTitleId)) {
+    mergedBase.equippedTitleId = null;
+  }
+  return mergedBase;
 }
 
 export function loadMetaSave(): MetaSave {
@@ -253,6 +339,45 @@ export function applyRunToMeta(save: MetaSave, summary: RunSummary): MetaSave {
     hologramBestTimeSec: summary.mode === 'hologram_rush' && summary.victory && (summary.exactTimeSec ?? 0) > 0
       ? (save.hologramBestTimeSec === 0 ? (summary.exactTimeSec ?? 0) : Math.min(save.hologramBestTimeSec, summary.exactTimeSec ?? 9999))
       : save.hologramBestTimeSec,
+    hologramBestGhostCode: summary.mode === 'hologram_rush' && summary.victory && summary.ghostCode
+      ? summary.ghostCode
+      : save.hologramBestGhostCode,
+    pvpveWins: (save.pvpveWins ?? 0) + (summary.mode === 'pvpve_race' && summary.victory ? 1 : 0),
+    customStagesCleared: (save.customStagesCleared ?? 0) + (summary.mode === 'custom_stage' && summary.victory ? 1 : 0),
+    hologramBossRecords: (() => {
+      const prevRecs = { ...(save.hologramBossRecords ?? {}) };
+      if (summary.mode === 'hologram_rush' && summary.victory && summary.hologramTargetBoss && summary.hologramTargetBoss !== 'classic_trio') {
+        const bid = summary.hologramTargetBoss;
+        const cur = prevRecs[bid];
+        const t = summary.exactTimeSec ?? summary.survivalSec;
+        const st = summary.hologramStars ?? 0;
+        const isFaster = !cur || cur.bestTimeSec === 0 || t <= cur.bestTimeSec;
+        prevRecs[bid] = {
+          stars: Math.max(cur?.stars ?? 0, st),
+          bestTimeSec: cur && cur.bestTimeSec > 0 ? Math.min(cur.bestTimeSec, t) : t,
+          ghostCode: isFaster && summary.ghostCode ? summary.ghostCode : cur?.ghostCode,
+        };
+      }
+      return prevRecs;
+    })(),
+    finaleRushClears: (save.finaleRushClears ?? 0) + (summary.mode === 'finale_rush' && summary.victory ? 1 : 0),
+    finaleRushBestTimeSec:
+      summary.mode === 'finale_rush' && summary.victory && (summary.exactTimeSec ?? 0) > 0
+        ? ((save.finaleRushBestTimeSec ?? 0) === 0
+            ? (summary.exactTimeSec ?? 0)
+            : Math.min(save.finaleRushBestTimeSec ?? 9999, summary.exactTimeSec ?? 9999))
+        : (save.finaleRushBestTimeSec ?? 0),
+    coopFinaleRushBestTimeSec:
+      summary.coopSummary && summary.mode === 'finale_rush' && summary.victory && (summary.exactTimeSec ?? 0) > 0
+        ? ((save.coopFinaleRushBestTimeSec ?? 0) === 0
+            ? (summary.exactTimeSec ?? 0)
+            : Math.min(save.coopFinaleRushBestTimeSec ?? 9999, summary.exactTimeSec ?? 9999))
+        : (save.coopFinaleRushBestTimeSec ?? 0),
+    illusiveClears: (save.illusiveClears ?? 0) + (summary.mode === 'illusive' && summary.victory ? 1 : 0),
+    illusiveBestFloor:
+      summary.mode === 'illusive'
+        ? Math.max(save.illusiveBestFloor ?? 0, summary.illusiveFloorReached ?? 0)
+        : (save.illusiveBestFloor ?? 0),
     coopHologramBestStars: summary.coopSummary && summary.mode === 'hologram_rush' && summary.victory
       ? Math.max(save.coopHologramBestStars ?? 0, summary.hologramStars ?? 0)
       : (save.coopHologramBestStars ?? 0),
@@ -294,6 +419,51 @@ export function applyRunToMeta(save: MetaSave, summary: RunSummary): MetaSave {
   if (newly.length > 0) {
     next.unlockedAchievements = Array.from(new Set([...next.unlockedAchievements, ...newly]));
   }
+  next.unlockedTitles = getUnlockedTitleIds(next);
+  saveMetaSave(next);
+  return next;
+}
+
+export function unlockNextResonanceNode(save: MetaSave, char: CharacterId): MetaSave {
+  const cur = save.resonanceChains[char] ?? 0;
+  const bands = save.resonanceWavebands[char] ?? 0;
+  if (cur >= 6 || bands < 1) return save;
+  const next: MetaSave = {
+    ...save,
+    resonanceChains: { ...save.resonanceChains, [char]: cur + 1 },
+    resonanceWavebands: { ...save.resonanceWavebands, [char]: bands - 1 },
+  };
+  const newly = evaluateNewAchievements(next);
+  if (newly.length > 0) {
+    next.unlockedAchievements = Array.from(new Set([...next.unlockedAchievements, ...newly]));
+  }
+  next.unlockedTitles = getUnlockedTitleIds(next);
+  saveMetaSave(next);
+  return next;
+}
+
+export function exchangeAstriteForWaveband(save: MetaSave, char: CharacterId): MetaSave {
+  if (save.astrite < WAVEBAND_EXCHANGE_ASTRITE) return save;
+  const next: MetaSave = {
+    ...save,
+    astrite: save.astrite - WAVEBAND_EXCHANGE_ASTRITE,
+    resonanceWavebands: {
+      ...save.resonanceWavebands,
+      [char]: (save.resonanceWavebands[char] ?? 0) + 1,
+    },
+  };
+  saveMetaSave(next);
+  return next;
+}
+
+export function equipDynamicTitle(save: MetaSave, titleId: string | null): MetaSave {
+  const unlocked = getUnlockedTitleIds(save);
+  if (titleId !== null && !unlocked.includes(titleId)) return save;
+  const next: MetaSave = {
+    ...save,
+    unlockedTitles: unlocked,
+    equippedTitleId: titleId,
+  };
   saveMetaSave(next);
   return next;
 }

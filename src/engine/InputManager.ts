@@ -1,6 +1,7 @@
-import type { EmoteIndex } from '../game/types';
+import type { CharacterId, EmoteIndex } from '../game/types';
+import { GamepadManager, type RumbleKind } from '../input/GamepadManager';
 
-/** Serializable bitmask for Milestone 3/4 co-op networking & unified KBM/Touch input! */
+/** Serializable bitmask for Milestone 3/4/7 co-op networking & unified KBM/Touch/Gamepad input! */
 export const INPUT_BIT = {
   ATTACK: 1 << 0,
   HEAVY: 1 << 1,
@@ -17,6 +18,10 @@ export const INPUT_BIT = {
   DUAL_ULT: 1 << 12,
   SWITCH: 1 << 13,
   RESCUE_HOLD: 1 << 14,
+  TACTICAL_HOLD: 1 << 15,
+  DISRUPT_RED: 1 << 16,
+  DISRUPT_SMOKE: 1 << 17,
+  DISRUPT_CHAOS: 1 << 18,
 } as const;
 
 export interface NetworkInputFrame {
@@ -42,19 +47,25 @@ export interface InputSnapshot {
   echoPressed: boolean; // Q
   absorbPressed: boolean; // F
   loadoutTogglePressed: boolean; // C
-  switchLeaderTo: 'toggle' | 'phoebe' | 'phrolova' | null; // Tab / 1 / 2
+  switchLeaderTo: 'toggle' | 'slot0' | 'slot1' | 'slot2' | CharacterId | null; // Tab / 1 / 2 / 3
   dodgePressed: boolean; // Shift (instant dodge & Perfect Dodge slow-mo!)
-  glideActive: boolean; // Holding Shift >= 180ms (Phoebe broom-staff glide!)
-  tacticalPressed: boolean; // Right Click (RMB): Phoebe Shield / Phrolova Crimson Waltz!
+  glideActive: boolean; // Holding Shift >= 180ms (Phoebe broom-staff glide / Shorekeeper butterfly phase!)
+  tacticalPressed: boolean; // Right Click (RMB): Phoebe Shield / Phrolova Waltz / Zani Guard / Shorekeeper Lattice!
+  tacticalHeld: boolean; // Holding RMB / Mobile Tactical (Zani active Flame Tower Shield guard stance!)
+  tacticalReleased: boolean; // Released RMB (Zani precision Guard Parry trigger!)
   dualUltPressed: boolean; // G: Shared Dual Ultimate!
   grapplePressed: boolean; // T (Arena Grapple Anchor / Boss plunge!)
   parryPressed: boolean; // Space
   pausePressed: boolean; // Esc / P
   guideTogglePressed: boolean; // H (Keybind & Combo Cheat Sheet)
   emotePressed: EmoteIndex | null; // F1..F6
-  coopDigitEmote: EmoteIndex | null; // Digit1..Digit6 (for 2P co-op instant emote banter!)
+  coopDigitEmote: EmoteIndex | null; // Digit1..Digit6 (for 2P/3P co-op instant emote banter!)
   rescueHeld: boolean; // Hold F or Touch Rescue button (2.5s revive!)
   emoteWheelToggle: boolean; // V
+  pvpveDisruptPressed: 'red_mob' | 'smoke' | 'chaos' | null; // Z / X / C in PvPvE Race!
+  gamepadAimActive: boolean;
+  gamepadAimAngle: number;
+  gamepadName: string | null;
   /** Unified lightweight serializable input frame (reusable by co-op client/host). */
   frame: NetworkInputFrame;
 }
@@ -90,9 +101,12 @@ export class InputManager {
   private pendingEcho = false;
   private pendingAbsorb = false;
   private pendingLoadout = false;
-  private pendingSwitch: 'toggle' | 'phoebe' | 'phrolova' | null = null;
+  private pendingSwitch: 'toggle' | 'slot0' | 'slot1' | 'slot2' | CharacterId | null = null;
   private pendingDodge = false;
   private pendingTactical = false;
+  private rmbDown = false;
+  private touchTacticalDown = false;
+  private pendingTacticalRelease = false;
   private pendingDualUlt = false;
   private shiftDown = false;
   private shiftHoldSec = 0;
@@ -114,6 +128,8 @@ export class InputManager {
   private touchDodgeDown = false;
   private touchDodgeHoldSec = 0;
   private virtualAimAngle = 0;
+  private pendingPvpveDisrupt: 'red_mob' | 'smoke' | 'chaos' | null = null;
+  public readonly gamepad = new GamepadManager();
 
   private readonly onKeyDown = (e: KeyboardEvent): void => {
     const code = e.code;
@@ -144,12 +160,14 @@ export class InputManager {
       } else if (code === 'KeyR') this.pendingLib = true;
       else if (code === 'KeyQ') this.pendingEcho = true;
       else if (code === 'KeyF') this.pendingAbsorb = true;
-      else if (code === 'KeyC') this.pendingLoadout = true;
+      else if (code === 'KeyZ') this.pendingPvpveDisrupt = 'red_mob';
+      else if (code === 'KeyX') this.pendingPvpveDisrupt = 'smoke';
+      else if (code === 'KeyC') { this.pendingLoadout = true; this.pendingPvpveDisrupt = 'chaos'; }
       else if (code === 'KeyH') this.pendingGuide = true;
       else if (code === 'Tab') this.pendingSwitch = 'toggle';
-      else if (code === 'Digit1') { this.pendingSwitch = 'phoebe'; this.pendingCoopDigitEmote = 0; }
-      else if (code === 'Digit2') { this.pendingSwitch = 'phrolova'; this.pendingCoopDigitEmote = 1; }
-      else if (code === 'Digit3') this.pendingCoopDigitEmote = 2;
+      else if (code === 'Digit1') { this.pendingSwitch = 'slot0'; this.pendingCoopDigitEmote = 0; }
+      else if (code === 'Digit2') { this.pendingSwitch = 'slot1'; this.pendingCoopDigitEmote = 1; }
+      else if (code === 'Digit3') { this.pendingSwitch = 'slot2'; this.pendingCoopDigitEmote = 2; }
       else if (code === 'Digit4') this.pendingCoopDigitEmote = 3;
       else if (code === 'Digit5') this.pendingCoopDigitEmote = 4;
       else if (code === 'Digit6') this.pendingCoopDigitEmote = 5;
@@ -185,6 +203,8 @@ export class InputManager {
     this.keys.clear();
     this.mouseDownLeft = false;
     this.leftHoldSec = 0;
+    this.rmbDown = false;
+    this.touchTacticalDown = false;
     this.skillDown = false;
     this.skillHoldSec = 0;
     this.shiftDown = false;
@@ -209,6 +229,7 @@ export class InputManager {
       this.leftHoldSec = 0;
     } else if (e.button === 2) {
       e.preventDefault();
+      this.rmbDown = true;
       this.pendingTactical = true;
     }
   };
@@ -220,6 +241,9 @@ export class InputManager {
       }
       this.mouseDownLeft = false;
       this.leftHoldSec = 0;
+    } else if (e.button === 2) {
+      if (this.rmbDown) this.pendingTacticalRelease = true;
+      this.rmbDown = false;
     }
   };
 
@@ -309,13 +333,25 @@ export class InputManager {
     }
   }
 
+  setTouchTacticalDown(down: boolean): void {
+    if (down) {
+      if (!this.touchTacticalDown) {
+        this.touchTacticalDown = true;
+        this.pendingTactical = true;
+      }
+    } else {
+      if (this.touchTacticalDown) this.pendingTacticalRelease = true;
+      this.touchTacticalDown = false;
+    }
+  }
+
   triggerSkill(): void { this.pendingSkillTap = true; }
   triggerSkillHold(): void { this.pendingSkillHoldTrigger = true; }
   triggerLiberation(): void { this.pendingLib = true; }
   triggerEcho(): void { this.pendingEcho = true; }
   triggerAbsorb(): void { this.pendingAbsorb = true; }
   triggerLoadout(): void { this.pendingLoadout = true; }
-  triggerSwitch(to: 'toggle' | 'phoebe' | 'phrolova'): void { this.pendingSwitch = to; }
+  triggerSwitch(to: 'toggle' | 'slot0' | 'slot1' | 'slot2' | CharacterId): void { this.pendingSwitch = to; }
   triggerDodge(): void { this.pendingDodge = true; }
   triggerTactical(): void { this.pendingTactical = true; }
   triggerDualUlt(): void { this.pendingDualUlt = true; }
@@ -323,6 +359,8 @@ export class InputManager {
   triggerParry(): void { this.pendingParry = true; }
   triggerGuide(): void { this.pendingGuide = true; }
   triggerEmote(idx: EmoteIndex): void { this.pendingEmote = idx; }
+  triggerPvpveDisrupt(kind: 'red_mob' | 'smoke' | 'chaos'): void { this.pendingPvpveDisrupt = kind; }
+  rumble(kind: RumbleKind, enabled: boolean): void { this.gamepad.rumble(kind, enabled); }
 
   clearPending(): void {
     this.pendingLeftClick = false;
@@ -336,6 +374,9 @@ export class InputManager {
     this.pendingSwitch = null;
     this.pendingDodge = false;
     this.pendingTactical = false;
+    this.rmbDown = false;
+    this.touchTacticalDown = false;
+    this.pendingTacticalRelease = false;
     this.pendingDualUlt = false;
     this.pendingGrapple = false;
     this.pendingParry = false;
@@ -344,6 +385,7 @@ export class InputManager {
     this.pendingEmote = null;
     this.pendingCoopDigitEmote = null;
     this.pendingEmoteWheel = false;
+    this.pendingPvpveDisrupt = null;
     this.skillDown = false;
     this.skillHoldSec = 0;
     this.skillHoldFired = false;
@@ -387,6 +429,8 @@ export class InputManager {
       }
     }
 
+    const gp = this.gamepad.poll(dt);
+
     let mx = 0;
     let my = 0;
     if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) mx -= 1;
@@ -398,6 +442,10 @@ export class InputManager {
       mx = this.touchMove.x;
       my = this.touchMove.y;
     }
+    if (mx === 0 && my === 0 && gp.connected && (gp.moveX !== 0 || gp.moveY !== 0)) {
+      mx = gp.moveX;
+      my = gp.moveY;
+    }
 
     const len = Math.hypot(mx, my);
     if (len > 1) {
@@ -405,29 +453,53 @@ export class InputManager {
       my /= len;
     }
 
-    const mouseDownLeft = this.mouseDownLeft || this.touchAttackDown;
+    const mouseDownLeft = this.mouseDownLeft || this.touchAttackDown || gp.attackDown;
+    const leftClicked = this.pendingLeftClick || gp.attackPressed;
+    const leftReleasedHeavy = this.pendingLeftHeavyRelease || gp.attackHeavyReleased;
     const leftHoldSec = Math.max(this.leftHoldSec, this.touchAttackHoldSec);
     const glideActive =
       (this.shiftDown && this.shiftHoldSec >= 0.18) ||
-      (this.touchDodgeDown && this.touchDodgeHoldSec >= 0.18);
+      (this.touchDodgeDown && this.touchDodgeHoldSec >= 0.18) ||
+      gp.glideActive;
+    const skillPressed = this.pendingSkillTap || gp.skillTap;
+    const skillHoldTriggered = this.pendingSkillHoldTrigger || gp.skillHoldTriggered;
+    const tacticalPressed = this.pendingTactical || gp.tacticalPressed;
+    const tacticalHeld = this.rmbDown || this.touchTacticalDown || gp.tacticalHeld;
+    const tacticalReleased = this.pendingTacticalRelease || gp.tacticalReleased;
+    const liberationPressed = this.pendingLib || gp.liberationPressed;
+    const echoPressed = this.pendingEcho || gp.echoPressed;
+    const dodgePressed = this.pendingDodge || gp.dodgePressed;
+    const grapplePressed = this.pendingGrapple || gp.grapplePressed;
+    const parryPressed = this.pendingParry || gp.parryPressed;
+    const absorbPressed = this.pendingAbsorb || gp.absorbPressed;
+    const dualUltPressed = this.pendingDualUlt || gp.dualUltPressed;
+    const rescueHeld = this.keys.has('KeyF') || this.touchRescueDown || gp.rescueHeld;
+    const pausePressed = this.pendingPause || gp.pausePressed;
+    const loadoutTogglePressed = this.pendingLoadout || gp.loadoutPressed;
+    const switchLeaderTo = this.pendingSwitch ?? (gp.switchDir ? 'toggle' : null);
+    const pvpveDisrupt = this.pendingPvpveDisrupt;
+    if (gp.aimActive) this.virtualAimAngle = gp.aimAngle;
 
     let bits = 0;
-    if (this.pendingLeftClick || mouseDownLeft) bits |= INPUT_BIT.ATTACK;
-    if (this.pendingLeftHeavyRelease) bits |= INPUT_BIT.HEAVY;
-    if (this.pendingSkillTap) bits |= INPUT_BIT.SKILL_TAP;
-    if (this.pendingSkillHoldTrigger) bits |= INPUT_BIT.SKILL_HOLD;
-    if (this.pendingTactical) bits |= INPUT_BIT.TACTICAL;
-    if (this.pendingLib) bits |= INPUT_BIT.LIBERATION;
-    if (this.pendingEcho) bits |= INPUT_BIT.ECHO;
-    if (this.pendingDodge) bits |= INPUT_BIT.DODGE;
+    if (leftClicked || mouseDownLeft) bits |= INPUT_BIT.ATTACK;
+    if (leftReleasedHeavy) bits |= INPUT_BIT.HEAVY;
+    if (skillPressed) bits |= INPUT_BIT.SKILL_TAP;
+    if (skillHoldTriggered) bits |= INPUT_BIT.SKILL_HOLD;
+    if (tacticalPressed) bits |= INPUT_BIT.TACTICAL;
+    if (liberationPressed) bits |= INPUT_BIT.LIBERATION;
+    if (echoPressed) bits |= INPUT_BIT.ECHO;
+    if (dodgePressed) bits |= INPUT_BIT.DODGE;
     if (glideActive) bits |= INPUT_BIT.GLIDE;
-    if (this.pendingGrapple) bits |= INPUT_BIT.GRAPPLE;
-    const rescueHeld = this.keys.has('KeyF') || this.touchRescueDown;
-    if (this.pendingParry) bits |= INPUT_BIT.PARRY;
-    if (this.pendingAbsorb) bits |= INPUT_BIT.ABSORB;
-    if (this.pendingDualUlt) bits |= INPUT_BIT.DUAL_ULT;
-    if (this.pendingSwitch !== null) bits |= INPUT_BIT.SWITCH;
+    if (grapplePressed) bits |= INPUT_BIT.GRAPPLE;
+    if (parryPressed) bits |= INPUT_BIT.PARRY;
+    if (absorbPressed) bits |= INPUT_BIT.ABSORB;
+    if (dualUltPressed) bits |= INPUT_BIT.DUAL_ULT;
+    if (switchLeaderTo !== null) bits |= INPUT_BIT.SWITCH;
     if (rescueHeld) bits |= INPUT_BIT.RESCUE_HOLD;
+    if (tacticalHeld) bits |= INPUT_BIT.TACTICAL_HOLD;
+    if (pvpveDisrupt === 'red_mob') bits |= INPUT_BIT.DISRUPT_RED;
+    if (pvpveDisrupt === 'smoke') bits |= INPUT_BIT.DISRUPT_SMOKE;
+    if (pvpveDisrupt === 'chaos') bits |= INPUT_BIT.DISRUPT_CHAOS;
 
     const snap: InputSnapshot = {
       moveX: mx,
@@ -435,29 +507,35 @@ export class InputManager {
       mouseScreenX: this.mouseScreenX,
       mouseScreenY: this.mouseScreenY,
       mouseDownLeft,
-      leftClicked: this.pendingLeftClick,
+      leftClicked,
       leftHoldSec,
-      leftReleasedHeavy: this.pendingLeftHeavyRelease,
-      skillPressed: this.pendingSkillTap,
-      skillHeld: this.skillDown || this.touchSkillDown,
-      skillHoldTriggered: this.pendingSkillHoldTrigger,
-      liberationPressed: this.pendingLib,
-      echoPressed: this.pendingEcho,
-      absorbPressed: this.pendingAbsorb,
-      loadoutTogglePressed: this.pendingLoadout,
-      switchLeaderTo: this.pendingSwitch,
-      dodgePressed: this.pendingDodge,
+      leftReleasedHeavy,
+      skillPressed,
+      skillHeld: this.skillDown || this.touchSkillDown || gp.skillDown,
+      skillHoldTriggered,
+      liberationPressed,
+      echoPressed,
+      absorbPressed,
+      loadoutTogglePressed,
+      switchLeaderTo,
+      dodgePressed,
       glideActive,
-      tacticalPressed: this.pendingTactical,
-      dualUltPressed: this.pendingDualUlt,
-      grapplePressed: this.pendingGrapple,
-      parryPressed: this.pendingParry,
-      pausePressed: this.pendingPause,
+      tacticalPressed,
+      tacticalHeld,
+      tacticalReleased,
+      dualUltPressed,
+      grapplePressed,
+      parryPressed,
+      pausePressed,
       guideTogglePressed: this.pendingGuide,
       emotePressed: this.pendingEmote,
       coopDigitEmote: this.pendingCoopDigitEmote,
       rescueHeld,
       emoteWheelToggle: this.pendingEmoteWheel,
+      pvpveDisruptPressed: pvpveDisrupt,
+      gamepadAimActive: gp.aimActive,
+      gamepadAimAngle: gp.aimAngle,
+      gamepadName: gp.connected ? gp.name : null,
       frame: {
         moveX: Math.round(mx * 1000) / 1000,
         moveY: Math.round(my * 1000) / 1000,
@@ -477,6 +555,7 @@ export class InputManager {
     this.pendingSwitch = null;
     this.pendingDodge = false;
     this.pendingTactical = false;
+    this.pendingTacticalRelease = false;
     this.pendingDualUlt = false;
     this.pendingGrapple = false;
     this.pendingParry = false;
@@ -485,6 +564,7 @@ export class InputManager {
     this.pendingEmote = null;
     this.pendingCoopDigitEmote = null;
     this.pendingEmoteWheel = false;
+    this.pendingPvpveDisrupt = null;
 
     return snap;
   }

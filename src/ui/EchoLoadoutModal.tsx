@@ -1,8 +1,8 @@
 import React, { useMemo, useState } from 'react';
 import { Flame, Lock, Sparkles, Wand2, X } from 'lucide-react';
 import { getEchoUrl, getEmoteUrl } from '../engine/AssetLoader';
-import { ECHO_DEFS, SONATA_DEFS, STAT_LABELS, SUBSTAT_LABELS } from '../game/EchoSystem';
-import type { EchoInstance, HeroStatSummary, SonataBonusSummary } from '../game/types';
+import { ALL_SONATA_IDS, ECHO_DEFS, SONATA_CATALOG, SONATA_DEFS, STAT_LABELS, SUBSTAT_LABELS, normalizeSonataId } from '../game/EchoSystem';
+import type { EchoInstance, HeroStatSummary, SonataBonusSummary, SonataId } from '../game/types';
 
 interface EchoLoadoutModalProps {
   equipped: EchoInstance[];
@@ -14,6 +14,7 @@ interface EchoLoadoutModalProps {
   heroStats: HeroStatSummary;
   lastTuneFeedback: { id: number; kind: 'double_crit' | 'bad' | 'normal'; text: string } | null;
   onAutoEquip: () => void;
+  onAutoEquipSonata: (sonataId: SonataId) => void;
   onToggleEquip: (uid: string) => void;
   onPromoteMain: (uid: string) => void;
   onTuneEcho: (uid: string) => EchoInstance | null;
@@ -38,6 +39,7 @@ export const EchoLoadoutModal: React.FC<EchoLoadoutModalProps> = ({
   heroStats,
   lastTuneFeedback,
   onAutoEquip,
+  onAutoEquipSonata,
   onToggleEquip,
   onPromoteMain,
   onTuneEcho,
@@ -46,6 +48,7 @@ export const EchoLoadoutModal: React.FC<EchoLoadoutModalProps> = ({
   onClose,
 }) => {
   const [tab, setTab] = useState<'equip' | 'fuse'>('equip');
+  const [sonataFilter, setSonataFilter] = useState<'all' | SonataId>('all');
   const [rollingUid, setRollingUid] = useState<string | null>(null);
   const [revealStep, setRevealStep] = useState(3);
   const [fuseSelected, setFuseSelected] = useState<string[]>([]);
@@ -54,6 +57,23 @@ export const EchoLoadoutModal: React.FC<EchoLoadoutModalProps> = ({
 
   const equippedIds = useMemo(() => new Set(equipped.map((e) => e.uid)), [equipped]);
   const idleEchoes = useMemo(() => inventory.filter((e) => !equippedIds.has(e.uid)), [inventory, equippedIds]);
+  const filteredInventory = useMemo(
+    () =>
+      sonataFilter === 'all'
+        ? inventory
+        : inventory.filter((e) => normalizeSonataId(e.sonata, e.uid) === sonataFilter),
+    [inventory, sonataFilter]
+  );
+  const sonataCountInBag = useMemo(() => {
+    const m: Record<SonataId, number> = {
+      celestial_light: 0,
+      sun_sinking_eclipse: 0,
+      moonlit_clouds: 0,
+      freezing_frost: 0,
+    };
+    for (const e of inventory) m[normalizeSonataId(e.sonata, e.uid)]++;
+    return m;
+  }, [inventory]);
 
   const handleTune = (uid: string) => {
     if (rollingUid || tuners <= 0) return;
@@ -104,8 +124,8 @@ export const EchoLoadoutModal: React.FC<EchoLoadoutModalProps> = ({
   };
 
   return (
-    <div className="pointer-events-auto absolute inset-0 z-40 flex items-center justify-center bg-[#261a24]/78 p-4">
-      <div className="storybook-panel flex max-h-[92vh] w-full max-w-5xl flex-col gap-3 rounded-[32px] p-5 animate-pop-in">
+    <div className="pointer-events-auto safe-area-pad absolute inset-0 z-40 flex items-center justify-center bg-[#261a24]/80 p-2 sm:p-4">
+      <div className="storybook-panel flex max-h-[94vh] w-full max-w-5xl flex-col gap-2.5 rounded-[28px] p-3.5 sm:p-5 animate-pop-in">
         {/* Header */}
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
@@ -226,33 +246,105 @@ export const EchoLoadoutModal: React.FC<EchoLoadoutModalProps> = ({
               })}
             </div>
 
-            {/* Sonata Set Bonuses */}
-            <div className="flex flex-wrap gap-1.5">
-              {activeSonatas.map((s) => (
-                <div key={s.id} className="rounded-xl border-2 border-ink bg-white px-2.5 py-1 text-[10px] font-black">
-                  <span className="mr-1 inline-block h-2 w-2 rounded-full" style={{ backgroundColor: s.color }} />
-                  {s.name} ({s.count}/5)
-                  {s.twoPc && <span className="ml-1 rounded bg-[#dcfce7] px-1 text-[#166534]">2件✓</span>}
-                  {s.fivePc && <span className="ml-1 rounded bg-[#fef08a] px-1 text-[#854d0e]">5件✓</span>}
-                </div>
-              ))}
+            {/* 4-Sonata Set Bonuses & 2/5-pc Activation Highlight + 1-Click Set Equip */}
+            <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+              {ALL_SONATA_IDS.map((sid) => {
+                const def = SONATA_CATALOG[sid];
+                const summary = activeSonatas.find((s) => s.id === sid);
+                const eqCnt = summary?.count ?? 0;
+                const twoPc = Boolean(summary?.twoPc);
+                const fivePc = Boolean(summary?.fivePc);
+                const bagCnt = sonataCountInBag[sid];
+                return (
+                  <div
+                    key={sid}
+                    title={`${def.twoDesc} | ${def.fiveDesc}`}
+                    className={`flex flex-col justify-between rounded-xl border-2 px-2 py-1.5 text-[10px] transition ${
+                      fivePc
+                        ? 'border-[#ca8a04] bg-gradient-to-br from-[#fef9c3] to-[#fffbeb] ring-2 ring-[#fde047]'
+                        : twoPc
+                          ? 'border-ink bg-white'
+                          : 'border-ink/25 bg-white/70 opacity-85'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1 font-black">
+                      <span className="truncate">{def.icon} {def.name}</span>
+                      <span className={`rounded px-1 text-[9px] ${fivePc ? 'bg-[#eab308] text-white' : twoPc ? 'bg-[#dcfce7] text-[#166534]' : 'bg-cream text-ink-soft'}`}>
+                        {eqCnt}/5
+                      </span>
+                    </div>
+                    <div className="mt-0.5 text-[9px] font-bold text-ink-soft">
+                      <span className={twoPc ? 'text-[#15803d] font-black' : ''}>{def.twoTitle}</span>
+                      {' · '}
+                      <span className={fivePc ? 'text-[#b45309] font-black' : ''}>{def.fiveTitle}</span>
+                    </div>
+                    {bagCnt >= 2 && !fivePc && (
+                      <button
+                        type="button"
+                        onClick={() => onAutoEquipSonata(sid)}
+                        className="storybook-btn mt-1 min-h-[30px] rounded-lg px-2 py-0.5 text-[9px] font-black text-ink"
+                        style={{ backgroundColor: def.accentBg }}
+                      >
+                        {bagCnt >= 5 ? `一键配齐 5件套 (${bagCnt})` : `一键装 ${def.shortName} (${bagCnt})`}
+                      </button>
+                    )}
+                    {fivePc && (
+                      <div className="mt-1 rounded bg-[#fde047] px-1.5 py-0.5 text-center text-[9px] font-black text-ink">
+                        ✦ 5件套光环已激活：{def.auraLabel}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
 
-            {/* Inventory Grid */}
+            {/* Sonata Filter Tabs + Inventory Grid */}
             <div className="storybook-scroll flex-1 overflow-y-auto pr-1">
-              <div className="mb-1 flex items-center gap-1 text-xs font-black text-ink-soft">
-                <Sparkles className="h-3.5 w-3.5 text-[#d97706]" />声骸背包（{inventory.length} 枚 · 金色可点🔧调谐）
+              <div className="mb-1.5 flex flex-wrap items-center justify-between gap-1.5">
+                <div className="flex items-center gap-1 text-xs font-black text-ink-soft">
+                  <Sparkles className="h-3.5 w-3.5 text-[#d97706]" />声骸背包（显示 {filteredInventory.length}/{inventory.length} 枚）
+                </div>
+                <div className="flex flex-wrap gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setSonataFilter('all')}
+                    className={`min-h-[40px] rounded-xl border-2 border-ink px-2.5 py-1 text-[10px] font-black ${
+                      sonataFilter === 'all' ? 'bg-[#fde047]' : 'bg-white'
+                    }`}
+                  >
+                    全部 ({inventory.length})
+                  </button>
+                  {ALL_SONATA_IDS.map((sid) => {
+                    const def = SONATA_CATALOG[sid];
+                    return (
+                      <button
+                        key={sid}
+                        type="button"
+                        onClick={() => setSonataFilter(sid)}
+                        className={`min-h-[40px] rounded-xl border-2 border-ink px-2.5 py-1 text-[10px] font-black ${
+                          sonataFilter === sid ? 'ring-2 ring-ink' : 'bg-white'
+                        }`}
+                        style={{ backgroundColor: sonataFilter === sid ? def.accentBg : undefined }}
+                      >
+                        {def.icon} {def.shortName} ({sonataCountInBag[sid]})
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
               <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 md:grid-cols-5">
-                {inventory.map((e) => {
+                {filteredInventory.map((e) => {
                   const def = ECHO_DEFS[e.id];
                   const isEq = equippedIds.has(e.uid);
                   const canTune = e.rarity === 'gold' && (!e.subStats || e.subStats.length < 3) && tuners > 0;
+                  const sDef = SONATA_CATALOG[normalizeSonataId(e.sonata, e.uid)];
                   return (
                     <div key={e.uid} className={`flex flex-col items-center rounded-2xl border-2 p-2 text-center ${renderCardFrame(e)} ${isEq ? 'ring-2 ring-[#e11d48]' : ''}`}>
-                      <div className="flex w-full justify-between text-[9px] font-black">
+                      <div className="flex w-full items-center justify-between text-[9px] font-black">
                         <span>{e.cost}C {e.shiny ? '🌈' : ''}</span>
-                        <span>{e.isDoubleCrit ? '双暴!' : isEq ? '已装' : ''}</span>
+                        <span className="rounded px-1" style={{ backgroundColor: sDef.accentBg, color: '#4d362c' }}>
+                          {sDef.icon}{sDef.shortName}
+                        </span>
                       </div>
                       <img src={getEchoUrl(e.id)} alt={def.name} className="h-11 w-11 object-contain" />
                       <div className="truncate text-[11px] font-black">{def.name}</div>
@@ -263,7 +355,7 @@ export const EchoLoadoutModal: React.FC<EchoLoadoutModalProps> = ({
                         </div>
                       )}
                       <div className="mt-1 flex gap-1">
-                        <button type="button" onClick={() => onToggleEquip(e.uid)} className="rounded border border-ink bg-white px-1.5 py-0.5 text-[9px] font-black">
+                        <button type="button" onClick={() => onToggleEquip(e.uid)} className="rounded border border-ink bg-white px-2 py-0.5 text-[9px] font-black">
                           {isEq ? '卸下' : '装配'}
                         </button>
                         {canTune && (

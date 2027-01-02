@@ -1,6 +1,7 @@
 import type { CharacterId, EchoId, EmoteIndex, PhoebeStance, SkinId } from '../game/types';
 import type { ActionSpriteManager } from './ActionSpriteManager';
 import type { LoadedAssets } from './AssetLoader';
+import { ObjectPool, swapAndPop, type PoolSnapshot } from './ObjectPool';
 
 export type GlowColorKey = 'gold' | 'crimson' | 'cyan' | 'purple' | 'white' | 'orange';
 
@@ -12,6 +13,7 @@ export interface RibbonNode {
 
 export interface RibbonTrail {
   nodes: RibbonNode[];
+  nodeCount: number;
   coreColor: string;
   edgeColor: string;
   life: number;
@@ -146,6 +148,16 @@ export interface GroundDecal {
   maxLife: number;
 }
 
+export interface Footprint {
+  x: number;
+  y: number;
+  angle: number;
+  radius: number;
+  isStarfield: boolean;
+  life: number;
+  maxLife: number;
+}
+
 export interface FallingSword {
   x: number;
   y: number;
@@ -178,39 +190,72 @@ export interface DualCutInState {
  * circles only invoke drawImage + rotate + scale (ZERO per-frame path rebuilds or shadowBlur!).
  */
 export class VFXEngine {
-  public ribbons: RibbonTrail[] = [];
-  public lilies: SpiderLilyBurst[] = [];
-  public pillars: LightPillar[] = [];
+  private readonly ribbonPool: ObjectPool<RibbonTrail>;
+  private readonly lilyPool: ObjectPool<SpiderLilyBurst>;
+  private readonly pillarPool: ObjectPool<LightPillar>;
+  private readonly featherPool: ObjectPool<FeatherParticle>;
+  private readonly riftPool: ObjectPool<RiftSlash>;
+  private readonly decalPool: ObjectPool<GroundDecal>;
+  private readonly beamPool: ObjectPool<RefractionBeam>;
+  private readonly swordPool: ObjectPool<FallingSword>;
+  private readonly spiralNotePool: ObjectPool<SpiralNote>;
+  private readonly echoProjPool: ObjectPool<EchoProjection>;
+  private readonly footprintPool: ObjectPool<Footprint>;
+
+  // Pre-allocated flat polygon ribbon scratch arrays (zero per-frame allocations!)
+  private readonly polyLx = new Float32Array(12);
+  private readonly polyLy = new Float32Array(12);
+  private readonly polyRx = new Float32Array(12);
+  private readonly polyRy = new Float32Array(12);
+
+  // VFX 4.0 Dynamic Combat Lighting & Ultimate Background Dimming (45% brightness = 0.55 dim)
+  public domainDimAlpha = 0;
+  private domainDimTimer = 0;
+  private domainDimTarget = 0.55;
+  public domainTintRgb = '18, 22, 54';
+
   public cracks: ScreenCrack[] = [];
-  public spiralNotes: SpiralNote[] = [];
-  public feathers: FeatherParticle[] = [];
-  public refractionBeams: RefractionBeam[] = [];
-  public riftSlashes: RiftSlash[] = [];
-  public echoProjections: EchoProjection[] = [];
   public stainedDome: StainedDome | null = null;
   public cutIn: CutInState | null = null;
   public dualCutIn: DualCutInState | null = null;
   public blackHole: BlackHoleCollapse | null = null;
-  public decals: GroundDecal[] = [];
-  public swords: FallingSword[] = [];
   public requiemCross: RequiemCrossState | null = null;
   public curtainOpen = 0;
 
-  private maxRibbons = 36;
-  private maxLilies = 20;
-  private maxPillars = 24;
-  private maxFeathers = 72;
-  private maxRifts = 18;
-  private maxDecals = 28;
+  public get ribbons(): RibbonTrail[] { return this.ribbonPool.active; }
+  public get lilies(): SpiderLilyBurst[] { return this.lilyPool.active; }
+  public get pillars(): LightPillar[] { return this.pillarPool.active; }
+  public get feathers(): FeatherParticle[] { return this.featherPool.active; }
+  public get riftSlashes(): RiftSlash[] { return this.riftPool.active; }
+  public get decals(): GroundDecal[] { return this.decalPool.active; }
+  public get refractionBeams(): RefractionBeam[] { return this.beamPool.active; }
+  public get swords(): FallingSword[] { return this.swordPool.active; }
+  public get spiralNotes(): SpiralNote[] { return this.spiralNotePool.active; }
+  public get echoProjections(): EchoProjection[] { return this.echoProjPool.active; }
+  public get footprints(): Footprint[] { return this.footprintPool.active; }
 
   public setMobilePerf(isMobile: boolean): void {
-    // 55% VFX pool caps on mobile (Ground Decals, Ribbons, Feathers, Pillars)
-    this.maxDecals = isMobile ? 15 : 28;
-    this.maxRibbons = isMobile ? 20 : 36;
-    this.maxFeathers = isMobile ? 40 : 72;
-    this.maxPillars = isMobile ? 14 : 24;
-    this.maxLilies = isMobile ? 12 : 20;
-    while (this.decals.length > this.maxDecals) this.decals.shift();
+    // 55% VFX pool caps on mobile (Ground Decals, Ribbons, Feathers, Pillars, Footprints)
+    this.decalPool.setMaxCap(isMobile ? 15 : 28);
+    this.ribbonPool.setMaxCap(isMobile ? 20 : 36);
+    this.featherPool.setMaxCap(isMobile ? 40 : 72);
+    this.pillarPool.setMaxCap(isMobile ? 14 : 24);
+    this.lilyPool.setMaxCap(isMobile ? 12 : 20);
+    this.footprintPool.setMaxCap(isMobile ? 48 : 96);
+  }
+
+  public getPoolSnapshots(): PoolSnapshot[] {
+    return [
+      this.ribbonPool.getSnapshot(),
+      this.lilyPool.getSnapshot(),
+      this.pillarPool.getSnapshot(),
+      this.featherPool.getSnapshot(),
+      this.riftPool.getSnapshot(),
+      this.decalPool.getSnapshot(),
+      this.beamPool.getSnapshot(),
+      this.swordPool.getSnapshot(),
+      this.footprintPool.getSnapshot(),
+    ];
   }
 
   // Pre-baked offscreen caches (built once at init!)
@@ -221,6 +266,88 @@ export class VFXEngine {
   private glowSprites: Record<GlowColorKey, HTMLCanvasElement>;
 
   constructor() {
+    this.ribbonPool = new ObjectPool<RibbonTrail>(
+      'vfx_ribbons',
+      36,
+      () => {
+        const nodes: RibbonNode[] = [];
+        for (let i = 0; i < 10; i++) nodes.push({ x: 0, y: 0, width: 4 });
+        return { nodes, nodeCount: 10, coreColor: '#19000d', edgeColor: '#ff2a55', life: 0, maxLife: 0.28 };
+      },
+      undefined,
+      36
+    );
+    this.lilyPool = new ObjectPool<SpiderLilyBurst>(
+      'vfx_lilies',
+      20,
+      () => ({ x: 0, y: 0, radius: 10, maxRadius: 110, petals: 6, rot: 0, rotSpeed: 0.85, life: 0, maxLife: 1, colorInner: '#4c0519', colorOuter: '#ff2a55' }),
+      undefined,
+      20
+    );
+    this.pillarPool = new ObjectPool<LightPillar>(
+      'vfx_pillars',
+      24,
+      () => ({ x: 0, y: 0, width: 32, height: 760, colorKey: 'gold', color: '#fde047', life: 0, maxLife: 0.72, delay: 0 }),
+      undefined,
+      24
+    );
+    this.featherPool = new ObjectPool<FeatherParticle>(
+      'vfx_feathers',
+      72,
+      () => ({ x: 0, y: 0, vx: 0, vy: 0, size: 10, rot: 0, rotSpeed: 0, swayPhase: 0, color: '#fde047', life: 0, maxLife: 1 }),
+      undefined,
+      72
+    );
+    this.riftPool = new ObjectPool<RiftSlash>(
+      'vfx_rifts',
+      18,
+      () => ({ x: 0, y: 0, angle: 0, length: 220, width: 22, color: '#ff2a55', life: 0, maxLife: 0.55 }),
+      undefined,
+      18
+    );
+    this.decalPool = new ObjectPool<GroundDecal>(
+      'vfx_decals',
+      28,
+      () => ({ kind: 'glass_crack', x: 0, y: 0, radius: 92, rot: 0, color: '#fde047', life: 0, maxLife: 4.2 }),
+      undefined,
+      28
+    );
+    this.beamPool = new ObjectPool<RefractionBeam>(
+      'vfx_beams',
+      18,
+      () => ({ points: [], color: '#fde047', width: 5, life: 0, maxLife: 0.24 }),
+      undefined,
+      18
+    );
+    this.swordPool = new ObjectPool<FallingSword>(
+      'vfx_swords',
+      12,
+      () => ({ x: 0, y: 0, angle: 0, color: '#fde047', life: 0, maxLife: 0.58, delay: 0 }),
+      undefined,
+      12
+    );
+    this.spiralNotePool = new ObjectPool<SpiralNote>(
+      'vfx_spiral_notes',
+      12,
+      () => ({ startX: 0, startY: 0, targetX: 0, targetY: 0, angleOffset: 0, color: '#ff2a55', life: 0, maxLife: 0.52 }),
+      undefined,
+      12
+    );
+    this.echoProjPool = new ObjectPool<EchoProjection>(
+      'vfx_echo_proj',
+      4,
+      () => ({ echoId: 'diurnus_knight', x: 0, y: 0, accent: '#fde047', life: 0, maxLife: 0.88 }),
+      undefined,
+      4
+    );
+    this.footprintPool = new ObjectPool<Footprint>(
+      'vfx_footprints',
+      96,
+      () => ({ x: 0, y: 0, angle: 0, radius: 6, isStarfield: false, life: 0, maxLife: 3.8 }),
+      undefined,
+      96
+    );
+
     this.glowSprites = {
       gold: this.bakeGlowSprite('253, 224, 71'),
       crimson: this.bakeGlowSprite('255, 42, 85'),
@@ -390,30 +517,59 @@ export class VFXEngine {
   }
 
   clear(): void {
-    this.ribbons.length = 0;
-    this.lilies.length = 0;
-    this.pillars.length = 0;
+    this.ribbonPool.releaseAll();
+    this.lilyPool.releaseAll();
+    this.pillarPool.releaseAll();
     this.cracks.length = 0;
-    this.spiralNotes.length = 0;
-    this.feathers.length = 0;
-    this.refractionBeams.length = 0;
-    this.riftSlashes.length = 0;
-    this.echoProjections.length = 0;
+    this.spiralNotePool.releaseAll();
+    this.featherPool.releaseAll();
+    this.beamPool.releaseAll();
+    this.riftPool.releaseAll();
+    this.echoProjPool.releaseAll();
     this.stainedDome = null;
     this.cutIn = null;
     this.dualCutIn = null;
     this.blackHole = null;
-    this.decals.length = 0;
-    this.swords.length = 0;
+    this.decalPool.releaseAll();
+    this.swordPool.releaseAll();
+    this.footprintPool.releaseAll();
     this.requiemCross = null;
     this.curtainOpen = 0;
+    this.domainDimAlpha = 0;
+    this.domainDimTimer = 0;
+  }
+
+  /** VFX 4.0: Smoothly dim battlefield background to 45% brightness (alpha=0.55) during Ults & Boss Phase 2! */
+  triggerDomainDim(tintRgb: string, durationSec = 2.0, targetDim = 0.55): void {
+    this.domainTintRgb = tintRgb;
+    this.domainDimTimer = Math.max(this.domainDimTimer, durationSec);
+    this.domainDimTarget = Math.max(0.25, Math.min(0.62, targetDim));
+  }
+
+  /** VFX 4.0: Pooled Snow / Starfield Ground Footprints (zero GC!). */
+  addFootprint(x: number, y: number, angle: number, radius = 6, isStarfield = false, life = 3.8): void {
+    const fp = this.footprintPool.acquire();
+    fp.x = x;
+    fp.y = y;
+    fp.angle = angle;
+    fp.radius = radius;
+    fp.isStarfield = isStarfield;
+    fp.life = life;
+    fp.maxLife = life;
   }
 
   // --- VFX 3.0 Ground Decals, Sword Rain, Requiem Cross, Dual Cut-in ---
 
   addGroundDecal(kind: GroundDecalKind, x: number, y: number, radius = 92, color = '#fde047', duration = 4.2): void {
-    if (this.decals.length >= this.maxDecals) this.decals.shift();
-    this.decals.push({ kind, x, y, radius, rot: Math.random() * Math.PI * 2, color, life: duration, maxLife: duration });
+    const d = this.decalPool.acquire();
+    d.kind = kind;
+    d.x = x;
+    d.y = y;
+    d.radius = radius;
+    d.rot = Math.random() * Math.PI * 2;
+    d.color = color;
+    d.life = duration;
+    d.maxLife = duration;
   }
 
   spawnSwordRain(cx: number, cy: number): void {
@@ -422,8 +578,16 @@ export class VFXEngine {
       { dx: 0, ang: 0.0, delay: 0.08, col: '#ffffff' },
       { dx: 68, ang: 0.28, delay: 0.16, col: '#7dd3fc' },
     ];
-    for (const o of offsets) {
-      this.swords.push({ x: cx + o.dx, y: cy, angle: o.ang, color: o.col, life: 0.58, maxLife: 0.58, delay: o.delay });
+    for (let i = 0; i < offsets.length; i++) {
+      const o = offsets[i];
+      const sw = this.swordPool.acquire();
+      sw.x = cx + o.dx;
+      sw.y = cy;
+      sw.angle = o.ang;
+      sw.color = o.col;
+      sw.life = 0.58;
+      sw.maxLife = 0.58;
+      sw.delay = o.delay;
     }
     this.addGroundDecal('glass_crack', cx, cy, 130, '#fde047', 4.5);
   }
@@ -438,7 +602,7 @@ export class VFXEngine {
     this.dualCutIn = { phoebeSkinId, phrolovaSkinId, isCoopOverload, life: duration, maxLife: duration };
   }
 
-  // --- Spawners ---
+  // --- Spawners (Zero-GC ObjectPool reuse!) ---
 
   addSlashRibbon(
     x: number,
@@ -451,21 +615,23 @@ export class VFXEngine {
     width = 22,
     life = 0.28
   ): void {
-    if (this.ribbons.length >= this.maxRibbons) this.ribbons.shift();
-    const nodes: RibbonNode[] = [];
+    const rb = this.ribbonPool.acquire();
     const steps = 9;
+    rb.nodeCount = steps + 1;
     const startA = angle - arcSpan * 0.5;
     for (let i = 0; i <= steps; i++) {
       const t = i / steps;
       const a = startA + arcSpan * t;
       const taper = Math.sin(t * Math.PI);
-      nodes.push({
-        x: x + Math.cos(a) * radius,
-        y: y + Math.sin(a) * radius,
-        width: Math.max(2, width * (0.25 + taper * 0.95)),
-      });
+      const node = rb.nodes[i];
+      node.x = x + Math.cos(a) * radius;
+      node.y = y + Math.sin(a) * radius;
+      node.width = Math.max(2, width * (0.25 + taper * 0.95));
     }
-    this.ribbons.push({ nodes, coreColor, edgeColor, life, maxLife: life });
+    rb.coreColor = coreColor;
+    rb.edgeColor = edgeColor;
+    rb.life = life;
+    rb.maxLife = life;
   }
 
   spawnSpiderLily(
@@ -476,20 +642,18 @@ export class VFXEngine {
     colorInner = '#4c0519',
     colorOuter = '#ff2a55'
   ): void {
-    if (this.lilies.length >= this.maxLilies) this.lilies.shift();
-    this.lilies.push({
-      x,
-      y,
-      radius: maxRadius * 0.14,
-      maxRadius,
-      petals: 6,
-      rot: Math.random() * Math.PI * 2,
-      rotSpeed: (Math.random() > 0.5 ? 1 : -1) * 0.85,
-      life,
-      maxLife: life,
-      colorInner,
-      colorOuter,
-    });
+    const l = this.lilyPool.acquire();
+    l.x = x;
+    l.y = y;
+    l.radius = maxRadius * 0.14;
+    l.maxRadius = maxRadius;
+    l.petals = 6;
+    l.rot = Math.random() * Math.PI * 2;
+    l.rotSpeed = (Math.random() > 0.5 ? 1 : -1) * 0.85;
+    l.life = life;
+    l.maxLife = life;
+    l.colorInner = colorInner;
+    l.colorOuter = colorOuter;
   }
 
   spawnStainedGlassBarrage(cx: number, cy: number, count = 14): void {
@@ -497,21 +661,19 @@ export class VFXEngine {
     this.spawnScreenCrack(0.5, 0.5, '#fef08a', 0.78, 12);
     const n = Math.min(count, 16);
     for (let i = 0; i < n; i++) {
-      if (this.pillars.length >= this.maxPillars) this.pillars.shift();
+      const p = this.pillarPool.acquire();
       const ang = (i / n) * Math.PI * 2 + Math.random() * 0.3;
       const dist = 75 + Math.random() * 410;
       const isCyan = i % 3 === 0;
-      this.pillars.push({
-        x: cx + Math.cos(ang) * dist,
-        y: cy + Math.sin(ang) * dist,
-        width: 30 + Math.random() * 38,
-        height: 760 + Math.random() * 180,
-        colorKey: isCyan ? 'cyan' : 'gold',
-        color: isCyan ? '#38bdf8' : i % 3 === 1 ? '#fde047' : '#fef9c3',
-        life: 0.72,
-        maxLife: 0.72,
-        delay: Math.random() * 0.22,
-      });
+      p.x = cx + Math.cos(ang) * dist;
+      p.y = cy + Math.sin(ang) * dist;
+      p.width = 30 + Math.random() * 38;
+      p.height = 760 + Math.random() * 180;
+      p.colorKey = isCyan ? 'cyan' : 'gold';
+      p.color = isCyan ? '#38bdf8' : i % 3 === 1 ? '#fde047' : '#fef9c3';
+      p.life = 0.72;
+      p.maxLife = 0.72;
+      p.delay = Math.random() * 0.22;
     }
   }
 
@@ -526,7 +688,7 @@ export class VFXEngine {
       }
       rays.push({ angle, pts });
     }
-    if (this.cracks.length > 3) this.cracks.shift();
+    if (this.cracks.length > 3) swapAndPop(this.cracks, 0);
     this.cracks.push({ cx, cy, rays, color, life, maxLife: life });
   }
 
@@ -534,16 +696,15 @@ export class VFXEngine {
     this.blackHole = { x: cx, y: cy, radius: 145, life: 0.75, maxLife: 0.75 };
     for (let i = 0; i < 6; i++) {
       const a = (i / 6) * Math.PI * 2;
-      this.spiralNotes.push({
-        startX: cx + Math.cos(a) * 260,
-        startY: cy + Math.sin(a) * 220,
-        targetX: cx,
-        targetY: cy,
-        angleOffset: a,
-        color: i % 2 === 0 ? '#ff2a55' : '#c084fc',
-        life: 0.52,
-        maxLife: 0.52,
-      });
+      const sn = this.spiralNotePool.acquire();
+      sn.startX = cx + Math.cos(a) * 260;
+      sn.startY = cy + Math.sin(a) * 220;
+      sn.targetX = cx;
+      sn.targetY = cy;
+      sn.angleOffset = a;
+      sn.color = i % 2 === 0 ? '#ff2a55' : '#c084fc';
+      sn.life = 0.52;
+      sn.maxLife = 0.52;
     }
     this.spawnSpiderLily(cx, cy, 290, 1.15, '#1e0010', '#ff2a55');
   }
@@ -551,89 +712,124 @@ export class VFXEngine {
   spawnFeathers(x: number, y: number, color: string, count = 14): void {
     const n = Math.min(count, 20);
     for (let i = 0; i < n; i++) {
-      if (this.feathers.length >= this.maxFeathers) this.feathers.shift();
+      const f = this.featherPool.acquire();
       const a = Math.random() * Math.PI * 2;
       const spd = 45 + Math.random() * 140;
-      this.feathers.push({
-        x: x + Math.cos(a) * 18,
-        y: y + Math.sin(a) * 12,
-        vx: Math.cos(a) * spd * 0.65,
-        vy: -75 - Math.random() * 120,
-        size: 8 + Math.random() * 8,
-        rot: Math.random() * Math.PI * 2,
-        rotSpeed: (Math.random() - 0.5) * 4.5,
-        swayPhase: Math.random() * Math.PI * 2,
-        color,
-        life: 0.85 + Math.random() * 0.5,
-        maxLife: 1.35,
-      });
+      f.x = x + Math.cos(a) * 18;
+      f.y = y + Math.sin(a) * 12;
+      f.vx = Math.cos(a) * spd * 0.65;
+      f.vy = -75 - Math.random() * 120;
+      f.size = 8 + Math.random() * 8;
+      f.rot = Math.random() * Math.PI * 2;
+      f.rotSpeed = (Math.random() - 0.5) * 4.5;
+      f.swayPhase = Math.random() * Math.PI * 2;
+      f.color = color;
+      f.life = 0.85 + Math.random() * 0.5;
+      f.maxLife = 1.35;
     }
   }
 
   addRefractionBeam(points: Array<{ x: number; y: number }>, color = '#fde047', width = 5): void {
-    if (this.refractionBeams.length > 16) this.refractionBeams.shift();
-    this.refractionBeams.push({ points, color, width, life: 0.24, maxLife: 0.24 });
+    const bm = this.beamPool.acquire();
+    bm.points.length = 0;
+    for (let i = 0; i < points.length; i++) {
+      bm.points.push({ x: points[i].x, y: points[i].y });
+    }
+    bm.color = color;
+    bm.width = width;
+    bm.life = 0.24;
+    bm.maxLife = 0.24;
   }
 
   spawnRiftSlash(x: number, y: number, angle: number, length = 220, width = 22, color = '#ff2a55'): void {
-    if (this.riftSlashes.length >= this.maxRifts) this.riftSlashes.shift();
-    this.riftSlashes.push({ x, y, angle, length, width, color, life: 0.55, maxLife: 0.55 });
+    const rs = this.riftPool.acquire();
+    rs.x = x;
+    rs.y = y;
+    rs.angle = angle;
+    rs.length = length;
+    rs.width = width;
+    rs.color = color;
+    rs.life = 0.55;
+    rs.maxLife = 0.55;
   }
 
   spawnEchoProjection(echoId: EchoId, x: number, y: number, accent: string): void {
-    if (this.echoProjections.length > 3) this.echoProjections.shift();
-    this.echoProjections.push({ echoId, x, y, accent, life: 0.88, maxLife: 0.88 });
+    const ep = this.echoProjPool.acquire();
+    ep.echoId = echoId;
+    ep.x = x;
+    ep.y = y;
+    ep.accent = accent;
+    ep.life = 0.88;
+    ep.maxLife = 0.88;
   }
 
   triggerCutIn(char: CharacterId, title: string, subtitle: string, emote: EmoteIndex, duration = 0.44, skinId?: SkinId): void {
     this.cutIn = { char, title, subtitle, emote, skinId, life: duration, maxLife: duration };
   }
 
-  // --- Update ---
+  // --- Update (100% O(1) Swap-and-Pop, ZERO .splice()!) ---
 
   update(dt: number, maestroActive: boolean): void {
     const targetCurtain = maestroActive ? 1 : 0;
     this.curtainOpen += (targetCurtain - this.curtainOpen) * Math.min(1, dt * 6.5);
 
-    for (let i = this.ribbons.length - 1; i >= 0; i--) {
-      if ((this.ribbons[i].life -= dt) <= 0) this.ribbons.splice(i, 1);
+    if (this.domainDimTimer > 0) this.domainDimTimer = Math.max(0, this.domainDimTimer - dt);
+    const wantedDim = this.domainDimTimer > 0 ? this.domainDimTarget : maestroActive ? 0.42 : 0;
+    this.domainDimAlpha += (wantedDim - this.domainDimAlpha) * Math.min(1, dt * (wantedDim > this.domainDimAlpha ? 10 : 4.2));
+
+    const fpArr = this.footprintPool.active;
+    for (let i = fpArr.length - 1; i >= 0; i--) {
+      if ((fpArr[i].life -= dt) <= 0) this.footprintPool.releaseAt(i);
     }
-    for (let i = this.lilies.length - 1; i >= 0; i--) {
-      const l = this.lilies[i];
+
+    const rbArr = this.ribbonPool.active;
+    for (let i = rbArr.length - 1; i >= 0; i--) {
+      if ((rbArr[i].life -= dt) <= 0) this.ribbonPool.releaseAt(i);
+    }
+    const lyArr = this.lilyPool.active;
+    for (let i = lyArr.length - 1; i >= 0; i--) {
+      const l = lyArr[i];
       l.life -= dt;
-      if (l.life <= 0) { this.lilies.splice(i, 1); continue; }
+      if (l.life <= 0) { this.lilyPool.releaseAt(i); continue; }
       const t = 1 - l.life / l.maxLife;
       l.radius = l.maxRadius * (1 - Math.pow(1 - Math.min(1, t * 2.2), 3));
       l.rot += l.rotSpeed * dt;
     }
-    for (let i = this.pillars.length - 1; i >= 0; i--) {
-      const p = this.pillars[i];
+    const plArr = this.pillarPool.active;
+    for (let i = plArr.length - 1; i >= 0; i--) {
+      const p = plArr[i];
       if (p.delay > 0) { p.delay -= dt; continue; }
-      if ((p.life -= dt) <= 0) this.pillars.splice(i, 1);
+      if ((p.life -= dt) <= 0) this.pillarPool.releaseAt(i);
     }
     for (let i = this.cracks.length - 1; i >= 0; i--) {
-      if ((this.cracks[i].life -= dt) <= 0) this.cracks.splice(i, 1);
+      if ((this.cracks[i].life -= dt) <= 0) swapAndPop(this.cracks, i);
     }
-    for (let i = this.spiralNotes.length - 1; i >= 0; i--) {
-      if ((this.spiralNotes[i].life -= dt) <= 0) this.spiralNotes.splice(i, 1);
+    const snArr = this.spiralNotePool.active;
+    for (let i = snArr.length - 1; i >= 0; i--) {
+      if ((snArr[i].life -= dt) <= 0) this.spiralNotePool.releaseAt(i);
     }
-    for (let i = this.feathers.length - 1; i >= 0; i--) {
-      const f = this.feathers[i];
+    const ftArr = this.featherPool.active;
+    const fDrag = Math.pow(0.95, dt * 60);
+    for (let i = ftArr.length - 1; i >= 0; i--) {
+      const f = ftArr[i];
       f.life -= dt;
-      if (f.life <= 0) { this.feathers.splice(i, 1); continue; }
+      if (f.life <= 0) { this.featherPool.releaseAt(i); continue; }
       f.x += (f.vx + Math.sin(f.swayPhase + f.life * 6) * 28) * dt;
       f.y += f.vy * dt;
-      f.vy *= Math.pow(0.95, dt * 60);
+      f.vy *= fDrag;
       f.rot += f.rotSpeed * dt;
     }
-    for (let i = this.refractionBeams.length - 1; i >= 0; i--) {
-      if ((this.refractionBeams[i].life -= dt) <= 0) this.refractionBeams.splice(i, 1);
+    const bmArr = this.beamPool.active;
+    for (let i = bmArr.length - 1; i >= 0; i--) {
+      if ((bmArr[i].life -= dt) <= 0) this.beamPool.releaseAt(i);
     }
-    for (let i = this.riftSlashes.length - 1; i >= 0; i--) {
-      if ((this.riftSlashes[i].life -= dt) <= 0) this.riftSlashes.splice(i, 1);
+    const rfArr = this.riftPool.active;
+    for (let i = rfArr.length - 1; i >= 0; i--) {
+      if ((rfArr[i].life -= dt) <= 0) this.riftPool.releaseAt(i);
     }
-    for (let i = this.echoProjections.length - 1; i >= 0; i--) {
-      if ((this.echoProjections[i].life -= dt) <= 0) this.echoProjections.splice(i, 1);
+    const epArr = this.echoProjPool.active;
+    for (let i = epArr.length - 1; i >= 0; i--) {
+      if ((epArr[i].life -= dt) <= 0) this.echoProjPool.releaseAt(i);
     }
     if (this.stainedDome) {
       this.stainedDome.life -= dt;
@@ -652,13 +848,15 @@ export class VFXEngine {
       this.requiemCross.life -= dt;
       if (this.requiemCross.life <= 0) this.requiemCross = null;
     }
-    for (let i = this.swords.length - 1; i >= 0; i--) {
-      const s = this.swords[i];
+    const swArr = this.swordPool.active;
+    for (let i = swArr.length - 1; i >= 0; i--) {
+      const s = swArr[i];
       if (s.delay > 0) { s.delay -= dt; continue; }
-      if ((s.life -= dt) <= 0) this.swords.splice(i, 1);
+      if ((s.life -= dt) <= 0) this.swordPool.releaseAt(i);
     }
-    for (let i = this.decals.length - 1; i >= 0; i--) {
-      if ((this.decals[i].life -= dt) <= 0) this.decals.splice(i, 1);
+    const dcArr = this.decalPool.active;
+    for (let i = dcArr.length - 1; i >= 0; i--) {
+      if ((dcArr[i].life -= dt) <= 0) this.decalPool.releaseAt(i);
     }
     if (this.blackHole) {
       this.blackHole.life -= dt;
@@ -819,6 +1017,50 @@ export class VFXEngine {
     ctx.closePath();
     ctx.fill();
     ctx.stroke();
+    ctx.restore();
+  }
+
+  /** VFX 4.0: Pooled fading snow/starfield footprints drawn directly over static floor chunks. */
+  renderFootprints(ctx: CanvasRenderingContext2D): void {
+    const arr = this.footprintPool.active;
+    if (arr.length === 0) return;
+    ctx.save();
+    for (let i = 0; i < arr.length; i++) {
+      const fp = arr[i];
+      const a = Math.max(0, Math.min(1, fp.life / fp.maxLife));
+      ctx.save();
+      ctx.translate(fp.x, fp.y + 10);
+      ctx.rotate(fp.angle);
+      if (fp.isStarfield) {
+        ctx.globalAlpha = a * 0.48;
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, fp.radius * 1.45, fp.radius * 0.78, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      } else {
+        ctx.globalAlpha = a * 0.42;
+        ctx.fillStyle = '#6b8299';
+        ctx.beginPath();
+        ctx.ellipse(0, 0, fp.radius * 1.35, fp.radius * 0.76, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = a * 0.25;
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.ellipse(-1, -1, fp.radius * 0.8, fp.radius * 0.42, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
+  /** VFX 4.0: Battlefield background dimming pass (45% brightness = 0.55 overlay) rendered beneath active heroes & VFX! */
+  renderDomainDimOverlay(ctx: CanvasRenderingContext2D, camX: number, camY: number, viewW: number, viewH: number): void {
+    if (this.domainDimAlpha <= 0.015) return;
+    ctx.save();
+    ctx.fillStyle = `rgba(${this.domainTintRgb}, ${this.domainDimAlpha.toFixed(3)})`;
+    ctx.fillRect(camX - 160, camY - 160, viewW + 320, viewH + 320);
     ctx.restore();
   }
 
@@ -1004,41 +1246,61 @@ export class VFXEngine {
       }
     }
 
-    // 6. VFX 3.0 3-Layer Anime Bezier Ribbon Trails (Dark Outline + Theme Flow + White Core!)
-    for (const rb of this.ribbons) {
-      if (rb.nodes.length < 3) continue;
+    // 6. VFX 4.0 Continuous Tapered Polygon Ribbon Trails (Zero-GC Float32Array spline normals!)
+    for (let rIdx = 0; rIdx < this.ribbons.length; rIdx++) {
+      const rb = this.ribbons[rIdx];
+      const count = rb.nodeCount;
+      if (count < 3) continue;
       const alpha = Math.max(0, rb.life / rb.maxLife);
-      const midW = rb.nodes[Math.floor(rb.nodes.length / 2)].width;
+      const lx = this.polyLx;
+      const ly = this.polyLy;
+      const rx = this.polyRx;
+      const ry = this.polyRy;
+
+      const buildPolygon = (widthMult: number) => {
+        for (let i = 0; i < count; i++) {
+          const cur = rb.nodes[i];
+          const prev = rb.nodes[i > 0 ? i - 1 : 0];
+          const next = rb.nodes[i < count - 1 ? i + 1 : count - 1];
+          const tx = next.x - prev.x;
+          const ty = next.y - prev.y;
+          const len = Math.hypot(tx, ty) || 1;
+          const nx = -ty / len;
+          const ny = tx / len;
+          // Sharp pointed tips at i=0 and i=count-1, wide flowing blade belly in middle!
+          const tipTaper = i === 0 || i === count - 1 ? 0.04 : Math.sin((i / (count - 1)) * Math.PI);
+          const halfW = cur.width * 0.52 * widthMult * (0.14 + tipTaper * 0.96);
+          lx[i] = cur.x + nx * halfW;
+          ly[i] = cur.y + ny * halfW;
+          rx[i] = cur.x - nx * halfW;
+          ry[i] = cur.y - ny * halfW;
+        }
+        ctx.beginPath();
+        ctx.moveTo(lx[0], ly[0]);
+        for (let i = 1; i < count; i++) ctx.lineTo(lx[i], ly[i]);
+        for (let i = count - 1; i >= 0; i--) ctx.lineTo(rx[i], ry[i]);
+        ctx.closePath();
+      };
+
       ctx.save();
       ctx.globalAlpha = alpha;
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-      ctx.beginPath();
-      ctx.moveTo(rb.nodes[0].x, rb.nodes[0].y);
-      for (let i = 1; i < rb.nodes.length - 1; i++) {
-        const mx = (rb.nodes[i].x + rb.nodes[i + 1].x) * 0.5;
-        const my = (rb.nodes[i].y + rb.nodes[i + 1].y) * 0.5;
-        ctx.quadraticCurveTo(rb.nodes[i].x, rb.nodes[i].y, mx, my);
-      }
-      const last = rb.nodes[rb.nodes.length - 1];
-      ctx.lineTo(last.x, last.y);
       if (isBloom) {
-        ctx.strokeStyle = rb.edgeColor;
-        ctx.lineWidth = midW * 1.48;
-        ctx.stroke();
+        buildPolygon(1.52);
+        ctx.fillStyle = rb.edgeColor;
+        ctx.fill();
       } else {
-        // Layer 1: dark comic outer edge
-        ctx.strokeStyle = rb.coreColor;
-        ctx.lineWidth = midW * 1.24;
-        ctx.stroke();
-        // Layer 2: vibrant theme energy stream
-        ctx.strokeStyle = rb.edgeColor;
-        ctx.lineWidth = midW * 0.86;
-        ctx.stroke();
-        // Layer 3: blazing white core highlight
-        ctx.strokeStyle = '#ffffff';
-        ctx.lineWidth = Math.max(2, midW * 0.28);
-        ctx.stroke();
+        // Layer 1: dark comic outer silhouette polygon
+        buildPolygon(1.26);
+        ctx.fillStyle = rb.coreColor;
+        ctx.fill();
+        // Layer 2: vibrant theme energy blade ribbon
+        buildPolygon(0.92);
+        ctx.fillStyle = rb.edgeColor;
+        ctx.fill();
+        // Layer 3: blazing razor-sharp white inner core
+        buildPolygon(0.32);
+        ctx.fillStyle = '#ffffff';
+        ctx.fill();
       }
       ctx.restore();
     }
@@ -1211,6 +1473,79 @@ export class VFXEngine {
     }
   }
 
+  /** Render Shorekeeper's 3-Stage Evolving Astrolabe Stellar Domain (zero ctx.filter/shadowBlur!). */
+  renderStellarDomain(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    radius: number,
+    stage: 1 | 2 | 3,
+    timeSec: number,
+    beatPulse: number,
+    isBloom: boolean
+  ): void {
+    const prim = stage === 3 ? '#fde047' : stage === 2 ? '#818cf8' : '#38bdf8';
+    const sec = stage === 3 ? '#38bdf8' : stage === 2 ? '#c084fc' : '#bae6fd';
+    const r = radius * (1 + beatPulse * 0.03);
+    ctx.save();
+    ctx.translate(x, y);
+    if (!isBloom) {
+      const grad = ctx.createRadialGradient(0, 0, r * 0.06, 0, 0, r);
+      grad.addColorStop(0, stage === 3 ? 'rgba(56,189,248,0.28)' : 'rgba(56,189,248,0.18)');
+      grad.addColorStop(0.62, stage === 3 ? 'rgba(129,140,248,0.16)' : 'rgba(14,165,233,0.1)');
+      grad.addColorStop(1, 'rgba(14,165,233,0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(0, 0, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    // Outer astrolabe ring
+    ctx.strokeStyle = prim;
+    ctx.lineWidth = isBloom ? 7 : 3.5;
+    ctx.globalAlpha = isBloom ? 0.55 : 0.85;
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Rotating constellation polygon (6 points stage 1, 8 stage 2, 12 stage 3!)
+    const pts = stage === 3 ? 12 : stage === 2 ? 8 : 6;
+    ctx.rotate(timeSec * (0.28 + stage * 0.14));
+    ctx.strokeStyle = sec;
+    ctx.lineWidth = isBloom ? 4 : 2;
+    ctx.beginPath();
+    for (let i = 0; i <= pts; i++) {
+      const a = (i / pts) * Math.PI * 2;
+      const px = Math.cos(a) * r * 0.84;
+      const py = Math.sin(a) * r * 0.84;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.stroke();
+
+    // Counter-rotating inner star ring + orbiting crystal butterflies
+    ctx.rotate(-timeSec * (0.55 + stage * 0.22));
+    ctx.strokeStyle = prim;
+    ctx.lineWidth = isBloom ? 3.5 : 2;
+    ctx.setLineDash([14, 10]);
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.56, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    const bCount = stage * 3;
+    for (let k = 0; k < bCount; k++) {
+      const a = (k / bCount) * Math.PI * 2 + timeSec * 1.1;
+      const bx = Math.cos(a) * r * (0.4 + (k % 2) * 0.36);
+      const by = Math.sin(a) * r * (0.4 + (k % 2) * 0.36);
+      ctx.fillStyle = k % 2 === 0 ? '#ffffff' : prim;
+      ctx.beginPath();
+      ctx.ellipse(bx - 5, by, 6, 3.5, -0.4, 0, Math.PI * 2);
+      ctx.ellipse(bx + 5, by, 6, 3.5, 0.4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
   // --- Screen-Space Overlay Pass (Opera Curtains, Shatter Cracks, Cut-ins) ---
 
   renderScreenOverlays(ctx: CanvasRenderingContext2D, assets: LoadedAssets, viewW: number, viewH: number, actionSprites?: ActionSpriteManager): void {
@@ -1274,29 +1609,38 @@ export class VFXEngine {
       const ci = this.cutIn;
       const p = 1 - ci.life / ci.maxLife;
       const slide = p < 0.16 ? p / 0.16 : p > 0.8 ? (1 - p) / 0.2 : 1;
-      const isPhoebe = ci.char === 'phoebe';
       const bandH = 195 * slide;
       const cy = viewH * 0.45;
+      const palette =
+        ci.char === 'phoebe'
+          ? { bg: 'rgba(250, 204, 21, 0.95)', border: '#ffffff', title: '#422006', sub: '#075985', fallback: 'phoebe_default' as SkinId }
+          : ci.char === 'zani'
+            ? { bg: 'rgba(180, 48, 12, 0.96)', border: '#fde047', title: '#fef08a', sub: '#fed7aa', fallback: 'zani_default' as SkinId }
+            : ci.char === 'shorekeeper'
+              ? { bg: 'rgba(12, 74, 110, 0.96)', border: '#7dd3fc', title: '#e0f2fe', sub: '#bae6fd', fallback: 'shorekeeper_default' as SkinId }
+              : { bg: 'rgba(136, 19, 55, 0.96)', border: '#fbbf24', title: '#fef08a', sub: '#fda4af', fallback: 'phrolova_default' as SkinId };
 
       ctx.save();
       ctx.translate(viewW * 0.5, cy);
       ctx.rotate(-0.08);
-      ctx.fillStyle = isPhoebe ? 'rgba(250, 204, 21, 0.95)' : 'rgba(136, 19, 55, 0.96)';
+      ctx.fillStyle = palette.bg;
       ctx.fillRect(-viewW, -bandH * 0.5, viewW * 2, bandH);
-      ctx.strokeStyle = isPhoebe ? '#ffffff' : '#fbbf24';
+      ctx.strokeStyle = palette.border;
       ctx.lineWidth = 6;
       ctx.strokeRect(-viewW, -bandH * 0.5, viewW * 2, bandH);
 
-      const skinId = ci.skinId ?? (ci.char === 'phoebe' ? 'phoebe_default' : 'phrolova_default');
-      // ZERO-FLASHBACK: use THIS skin's own ultimate.png first, fallback ONLY to THIS skin's static sheet!
+      const skinId = ci.skinId ?? palette.fallback;
+      // ZERO-FLASHBACK: use THIS skin's own ultimate/action frame first, fallback ONLY to THIS skin's own portrait!
       const portrait = actionSprites?.getHeroFrame(skinId, 'ultimate') ?? assets.skins[skinId];
-      const pScale = 0.85 + slide * 0.28;
-      const ph = 250 * pScale;
-      const pw = ph * (portrait.width / Math.max(1, portrait.height));
-      ctx.drawImage(portrait, -250 - pw * 0.3, -ph * 0.52, pw, ph);
+      if (portrait) {
+        const pScale = 0.85 + slide * 0.28;
+        const ph = 250 * pScale;
+        const pw = ph * (portrait.width / Math.max(1, portrait.height));
+        ctx.drawImage(portrait, -250 - pw * 0.3, -ph * 0.52, pw, ph);
+      }
 
-      ctx.fillStyle = isPhoebe ? '#422006' : '#fef08a';
-      ctx.strokeStyle = '#ffffff';
+      ctx.fillStyle = palette.title;
+      ctx.strokeStyle = ci.char === 'phoebe' ? '#ffffff' : '#18050d';
       ctx.lineWidth = 5;
       ctx.font = '900 44px "PingFang SC", "Microsoft YaHei UI", sans-serif';
       ctx.textAlign = 'left';
@@ -1304,7 +1648,7 @@ export class VFXEngine {
       ctx.strokeText(ci.title, -85, -18);
       ctx.fillText(ci.title, -85, -18);
       ctx.font = '900 20px "PingFang SC", sans-serif';
-      ctx.fillStyle = isPhoebe ? '#075985' : '#fda4af';
+      ctx.fillStyle = palette.sub;
       ctx.fillText(ci.subtitle, -82, 28);
       ctx.restore();
     }

@@ -10,9 +10,19 @@ export interface CharacterEntity {
   id: CharacterId;
   x: number;
   y: number;
+  prevX?: number;
+  prevY?: number;
   vx: number;
   vy: number;
   radius: number;
+  airHeight: number; // v3.3 M2: airborne height for Jump Pads, Grapples & Plunge Slam!
+  airVelZ: number;
+  plunging: boolean;
+  hitStunTimer: number; // v3.3 M2: recoil shudder on heavy hit
+  cancelBoostTimer: number; // v3.3 M2: brief speed burst on Dodge/Swap action cancel
+  portalCd: number; // v3.3 M2: 4s personal cooldown for Black Shores Data Portals
+  footprintDist: number; // v3.3 M2: accumulated distance for Snow Temple footprints
+  footprintStep: number;
   dodgeTimer: number;
   dodgeCooldown: number;
   dodgeDirX: number;
@@ -27,6 +37,8 @@ export interface EchoEnemyEntity {
   echoId: EchoId;
   x: number;
   y: number;
+  prevX?: number;
+  prevY?: number;
   vx: number;
   vy: number;
   radius: number;
@@ -69,6 +81,12 @@ export interface EchoEnemyEntity {
   laserActive: boolean;
   phase: number; // Boss phase 1 or 2
   wobblePhase: number;
+  // v3.3 Milestone 4 Boss Specials (Lorelei Day/Night, Crownless 5-Hit Chain)
+  loreleiNightMode?: boolean;
+  loreleiCycleTimer?: number;
+  loreleiShieldHp?: number;
+  // v3.3 Milestone 7: PvPvE isolated symmetric lane (0 = P1 arena, 1 = P2 arena)
+  arenaZone?: 0 | 1;
 }
 
 export interface MirrorRingEntity {
@@ -103,15 +121,29 @@ export interface FloatingEchoDrop {
   life: number;
   pickedByP1?: boolean;
   pickedByP2?: boolean;
+  pickedByP3?: boolean;
 }
 
-export type ProjectileOwner = 'phoebe' | 'phrolova' | 'echo' | 'enemy';
+export interface StellarDomainEntity {
+  x: number;
+  y: number;
+  radius: number;
+  stage: 1 | 2 | 3; // 1=浅析星域, 2=解构星域, 3=终极星域
+  life: number;
+  maxLife: number;
+  tickCd: number;
+}
+
+export type ProjectileOwner = CharacterId | 'echo' | 'enemy';
 export type ProjectileKind =
   | 'spectro_bolt'
   | 'shamir_star'
   | 'starflare_heavy'
   | 'havoc_slash'
   | 'murmur_wave'
+  | 'zani_blaze_wave'
+  | 'star_wave'
+  | 'star_butterfly'
   | 'echo_bubble'
   | 'echo_sword'
   | 'skewer_meteor'
@@ -127,6 +159,8 @@ export interface ProjectileEntity {
   element: ElementType | 'none';
   x: number;
   y: number;
+  prevX?: number;
+  prevY?: number;
   vx: number;
   vy: number;
   radius: number;
@@ -147,7 +181,8 @@ export interface ProjectileEntity {
   ringRefracted?: boolean;
   dodgeRewarded?: boolean;
   parryable?: boolean;
-  coopActor?: 'p1' | 'p2' | 'enemy';
+  coopActor?: 'p1' | 'p2' | 'p3' | 'enemy';
+  arenaZone?: 0 | 1;
 }
 
 export type GroundZoneKind =
@@ -158,7 +193,10 @@ export type GroundZoneKind =
   | 'boss_red_circle'
   | 'frost_sweep'
   | 'finale_vortex' // Phrolova 8s black hole vortex!
-  | 'music_bud'; // Phrolova Crimson Waltz delayed musical bud (1.2s)!
+  | 'music_bud' // Phrolova Crimson Waltz delayed musical bud (1.2s)!
+  | 'tidal_vortex' // Lorelei deep sea tide (phase2 & 4C Echo Q!)
+  | 'time_stasis' // Jué golden clockwork time-stasis field!
+  | 'jue_lightning_pillar'; // Jué storm telegraph -> sky lightning strike!
 
 export interface GroundZone {
   id: number;
@@ -188,6 +226,7 @@ export interface PickupEntity {
   life: number;
   pickedByP1?: boolean;
   pickedByP2?: boolean;
+  pickedByP3?: boolean;
 }
 
 export interface ShockwaveRing {
@@ -218,18 +257,64 @@ export interface OverheadEmoteBubble {
   emote: 0 | 1 | 2 | 3 | 4 | 5;
   life: number;
   maxLife: number;
-  coopSlot?: 'p1' | 'p2';
+  coopSlot?: 'p1' | 'p2' | 'p3';
 }
 
 export interface ArenaObstacle {
   id: number;
-  kind: 'pillar' | 'crystal_barrel';
+  kind: 'pillar' | 'crystal_barrel' | 'firework_barrel' | 'ice_pillar';
   x: number;
   y: number;
   radius: number;
   minStage: 1 | 2 | 3;
   fuseTimer: number;
   broken: boolean;
+  respawnTimer?: number;
+}
+
+export interface JumpPad {
+  id: number;
+  x: number;
+  y: number;
+  radius: number;
+  pulseCd: number;
+}
+
+export interface DataPortal {
+  id: number;
+  pairId: number;
+  x: number;
+  y: number;
+  targetX: number;
+  targetY: number;
+  radius: number;
+  color: string;
+}
+
+export interface LowGravZone {
+  id: number;
+  x: number;
+  y: number;
+  radius: number;
+}
+
+/** v3.3 M2: Quick-Swap (真·合轴残影) entity finishing an outgoing hero's skill while incoming hero acts! */
+export interface QuickSwapGhost {
+  char: CharacterId;
+  skinId: import('./types').SkinId;
+  weaponId: import('./types').WeaponId | null;
+  pose: import('../engine/ActionSpriteManager').HeroActionPose;
+  x: number;
+  y: number;
+  facingLeft: boolean;
+  aimAngle: number;
+  skillTag: 'starflare' | 'sword_rain' | 'shield' | 'finale' | 'waltz' | 'greatsword' | 'stellar_domain' | 'skill';
+  life: number;
+  maxLife: number;
+  pulseCd: number;
+  pulsesLeft: number;
+  damagePerPulse: number;
+  haloColor: string;
 }
 
 export interface PicnicPad {

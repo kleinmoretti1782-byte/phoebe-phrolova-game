@@ -27,7 +27,7 @@ export const MetaShopModal: React.FC<MetaShopModalProps> = ({
   const claimableCount = save.unlockedAchievements.filter((id) => !save.claimedAchievements.includes(id)).length;
 
   return (
-    <div className="pointer-events-auto absolute inset-0 z-40 flex items-center justify-center bg-[#281b28]/78 p-4">
+    <div className="pointer-events-auto absolute inset-0 z-40 flex items-center justify-center bg-[#281b28]/80 p-4">
       <div className="storybook-panel picnic-stripe flex max-h-[90vh] w-full max-w-5xl flex-col gap-3 rounded-[32px] p-5 animate-pop-in">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
@@ -51,9 +51,9 @@ export const MetaShopModal: React.FC<MetaShopModalProps> = ({
         </div>
 
         <div className="flex flex-wrap gap-1.5">
-          <button type="button" onClick={() => setTab('echoes')} className={`storybook-btn flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-black ${tab === 'echoes' ? 'bg-[#fde047]' : 'bg-cream'}`}><Sparkles className="h-3.5 w-3.5" />声骸 ({save.discoveredEchoes.length}/9)</button>
-          <button type="button" onClick={() => setTab('weapons')} className={`storybook-btn flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-black ${tab === 'weapons' ? 'bg-[#fed7aa]' : 'bg-cream'}`}><Swords className="h-3.5 w-3.5" />武器 (6)</button>
-          <button type="button" onClick={() => setTab('ach')} className={`storybook-btn rounded-xl px-3 py-1.5 text-xs font-black ${tab === 'ach' ? 'bg-[#fbcfe8]' : 'bg-cream'}`}>成就 ({save.unlockedAchievements.length}/30){claimableCount > 0 ? ` 🎁${claimableCount}` : ''}</button>
+          <button type="button" onClick={() => setTab('echoes')} className={`storybook-btn flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-black ${tab === 'echoes' ? 'bg-[#fde047]' : 'bg-cream'}`}><Sparkles className="h-3.5 w-3.5" />声骸 ({save.discoveredEchoes.length}/{ALL_ECHO_IDS.length})</button>
+          <button type="button" onClick={() => setTab('weapons')} className={`storybook-btn flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-black ${tab === 'weapons' ? 'bg-[#fed7aa]' : 'bg-cream'}`}><Swords className="h-3.5 w-3.5" />武器 ({ALL_WEAPON_IDS.length})</button>
+          <button type="button" onClick={() => setTab('ach')} className={`storybook-btn rounded-xl px-3 py-1.5 text-xs font-black ${tab === 'ach' ? 'bg-[#fbcfe8]' : 'bg-cream'}`}>成就 ({save.unlockedAchievements.length}/{ACHIEVEMENTS.length}){claimableCount > 0 ? ` 🎁${claimableCount}` : ''}</button>
           <button type="button" onClick={() => setTab('shop')} className={`storybook-btn flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-black ${tab === 'shop' ? 'bg-[#dbeafe]' : 'bg-cream'}`}><Trophy className="h-3.5 w-3.5" />永久成长</button>
           <button type="button" onClick={() => setTab('scores')} className={`storybook-btn rounded-xl px-3 py-1.5 text-xs font-black ${tab === 'scores' ? 'bg-[#ffe4e6]' : 'bg-cream'}`}>战绩记录</button>
         </div>
@@ -100,7 +100,9 @@ export const MetaShopModal: React.FC<MetaShopModalProps> = ({
                       <span className="rounded bg-cream px-1.5 text-[10px] font-black">{def.rarity}★ {refine > 0 ? `R${refine}` : '未解锁'}</span>
                     </div>
                     <div className="mt-1 text-sm font-black">{def.name}</div>
-                    <div className="text-[10px] font-black text-phrolova">{def.char === 'phoebe' ? '菲比专属' : '弗洛洛专属'} · {def.passiveTitle}</div>
+                    <div className="text-[10px] font-black text-phrolova">
+                      {def.char === 'phoebe' ? '菲比专属' : def.char === 'phrolova' ? '弗洛洛专属' : def.char === 'zani' ? '赞妮专属' : '守岸人专属'} · {def.passiveTitle}
+                    </div>
                     <p className="mt-1 text-[10px] font-bold text-ink-soft">{def.passiveDesc}</p>
                   </div>
                 );

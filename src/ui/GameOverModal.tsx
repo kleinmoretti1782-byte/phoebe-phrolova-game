@@ -1,9 +1,26 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { BarChart3, Check, Copy, Home, Image as ImageIcon, Infinity as InfinityIcon, RotateCcw } from 'lucide-react';
+import { BarChart3, Check, Copy, Home, Image as ImageIcon, Infinity as InfinityIcon, RotateCcw, Sparkles } from 'lucide-react';
+import { getVictoryPoseUrl } from '../engine/ActionSpriteManager';
 import { getEchoUrl, getEmoteUrl, getSkinUrl, getWeaponUrl } from '../engine/AssetLoader';
+import { SKIN_CATALOG } from '../game/CosmeticsCatalog';
 import { ECHO_DEFS } from '../game/EchoSystem';
 import { WEAPON_DEFS } from '../game/GachaDataBank';
-import type { RunSummary } from '../game/types';
+import type { CharacterId, RunSummary, SkinId } from '../game/types';
+import { ILLUSIVE_RELIC_MAP } from '../modes/IllusiveRelics';
+
+const CHAR_NAME: Record<CharacterId, string> = {
+  phoebe: '菲比',
+  phrolova: '弗洛洛',
+  zani: '赞妮',
+  shorekeeper: '守岸人',
+};
+
+const CHAR_DEF_SKIN: Record<CharacterId, SkinId> = {
+  phoebe: 'phoebe_default',
+  phrolova: 'phrolova_default',
+  zani: 'zani_default',
+  shorekeeper: 'shorekeeper_default',
+};
 
 interface GameOverModalProps {
   summary: RunSummary;
@@ -16,6 +33,8 @@ interface GameOverModalProps {
 const PIE_COLORS = [
   { key: 'phoebe' as const, label: '菲比本体', color: '#6e9be8' },
   { key: 'phrolova' as const, label: '弗洛洛本体', color: '#e11d48' },
+  { key: 'zani' as const, label: '赞妮本体', color: '#f97316' },
+  { key: 'shorekeeper' as const, label: '守岸人本体', color: '#38bdf8' },
   { key: 'hecate' as const, label: '赫卡忒协同', color: '#ff2a55' },
   { key: 'echo' as const, label: '主声骸技能', color: '#a855f7' },
   { key: 'reaction' as const, label: '光噪/彼岸花引爆', color: '#facc15' },
@@ -24,6 +43,8 @@ const PIE_COLORS = [
 export const GameOverModal: React.FC<GameOverModalProps> = ({ summary, onOpenPoster, onContinueEndless, onRestart, onMenu }) => {
   const [tab, setTab] = useState<'summary' | 'lab'>('summary');
   const [copied, setCopied] = useState(false);
+  const [copiedGhost, setCopiedGhost] = useState(false);
+  const [copiedWorkshop, setCopiedWorkshop] = useState(false);
   const dpsCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const pieCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
@@ -108,7 +129,7 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({ summary, onOpenPos
       const cx = c.width / 2; const cy = c.height / 2; const r = 74;
       ctx.clearRect(0, 0, c.width, c.height);
       const b = summary.damageBreakdown;
-      const total = b.phoebe + b.phrolova + b.hecate + b.echo + b.reaction;
+      const total = b.phoebe + b.phrolova + (b.zani ?? 0) + (b.shorekeeper ?? 0) + b.hecate + b.echo + b.reaction;
       if (total <= 0) {
         ctx.fillStyle = '#e5e7eb';
         ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fill();
@@ -117,7 +138,7 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({ summary, onOpenPos
       } else {
         let ang = -Math.PI / 2;
         for (const seg of PIE_COLORS) {
-          const val = b[seg.key];
+          const val = b[seg.key] ?? 0;
           if (val <= 0) continue;
           const slice = (val / total) * Math.PI * 2;
           ctx.beginPath();
@@ -135,7 +156,16 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({ summary, onOpenPos
     }
   }, [tab, summary]);
 
-  const bdTotal = Math.max(1, summary.damageBreakdown.phoebe + summary.damageBreakdown.phrolova + summary.damageBreakdown.hecate + summary.damageBreakdown.echo + summary.damageBreakdown.reaction);
+  const bdTotal = Math.max(
+    1,
+    summary.damageBreakdown.phoebe +
+      summary.damageBreakdown.phrolova +
+      (summary.damageBreakdown.zani ?? 0) +
+      (summary.damageBreakdown.shorekeeper ?? 0) +
+      summary.damageBreakdown.hecate +
+      summary.damageBreakdown.echo +
+      summary.damageBreakdown.reaction
+  );
   const parryRate = summary.parryAttempts > 0 ? Math.min(100, Math.round((summary.parryCount / summary.parryAttempts) * 100)) : 0;
 
   return (
@@ -143,8 +173,24 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({ summary, onOpenPos
       <div className="storybook-panel picnic-stripe flex max-h-[92vh] w-full max-w-2xl flex-col gap-3 overflow-y-auto rounded-[32px] p-5 animate-pop-in">
         <div className="flex flex-col items-center text-center">
           <div className="flex flex-wrap justify-center gap-1.5">
-            <span className={`rounded-full border-2 border-ink px-4 py-0.5 text-xs font-black ${summary.hologramEmblem ? 'bg-[#fde047]' : summary.victory ? 'bg-[#dcfce7]' : 'bg-[#fecdd3] text-phrolova'}`}>
-              {summary.mode === 'hologram_rush' && summary.victory ? `👑 全息 ${summary.hologramStars ?? 0}★ · ${(summary.exactTimeSec ?? summary.survivalSec).toFixed(2)}s` : summary.victory ? '✦ 演出圆满通关！ ✦' : '共鸣中断 · 再试一次！'}
+            <span className={`rounded-full border-2 border-ink px-4 py-0.5 text-xs font-black ${summary.illusiveCleared || summary.finaleRushCleared ? 'bg-gradient-to-r from-[#fde047] to-[#c084fc]' : summary.hologramEmblem ? 'bg-[#fde047]' : summary.victory ? 'bg-[#dcfce7]' : 'bg-[#fecdd3] text-phrolova'}`}>
+              {summary.coopSummary?.pvpve
+                ? `⚔ 2P 竞速捣乱赛 · ${summary.coopSummary.pvpve.winnerSlot.toUpperCase()} 夺冠！`
+                : summary.mode === 'custom_stage'
+                  ? `🛠 自定义工坊 · ${summary.workshopTitle ?? '魔鬼试炼'} ${summary.victory ? '制霸！' : '挑战失败'}`
+                  : summary.mode === 'illusive'
+                    ? (summary.victory
+                        ? `👑 深坠异想奇境 · 15层制霸！`
+                        : `🌌 深坠异想奇境止步第 ${summary.illusiveFloorReached ?? 1}/15 层`)
+                    : summary.mode === 'finale_rush'
+                      ? (summary.victory
+                          ? `👑 6 Boss 终焉制霸 · ${(summary.exactTimeSec ?? summary.survivalSec).toFixed(2)}s`
+                          : `终焉车轮战止步第 ${summary.finaleRushStageReached ?? 1}/6 战`)
+                      : summary.mode === 'hologram_rush' && summary.victory
+                        ? `👑 全息 ${summary.hologramStars ?? 0}★ · ${(summary.exactTimeSec ?? summary.survivalSec).toFixed(2)}s`
+                        : summary.victory
+                          ? '✦ 演出圆满通关！ ✦'
+                          : '共鸣中断 · 再试一次！'}
             </span>
             <span className="rounded-full border-2 border-ink bg-[#dbeafe] px-3 py-0.5 text-xs font-black">⭐ +{summary.astriteEarned} 星声</span>
             {summary.redMobsKilled > 0 && <span className="rounded-full border-2 border-ink bg-[#dc2626] px-3 py-0.5 text-xs font-black text-white">☠ 屠红名 ×{summary.redMobsKilled}</span>}
@@ -158,48 +204,178 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({ summary, onOpenPos
 
         {tab === 'summary' ? (
           <>
+            {/* v3.3 Animated Victory Pose 定格 Showcase (Zero-Flashback: exact worn skinId!) */}
+            {summary.victory && (
+              <div className="relative overflow-hidden rounded-2xl border-2 border-[#ca8a04] bg-gradient-to-r from-[#fef9c3] via-[#fffdf7] to-[#fce7f3] px-3 py-2.5 shadow-card-sm">
+                <div className="mb-1 flex items-center justify-center gap-1.5 text-[11px] font-black tracking-wider text-[#b45309]">
+                  <Sparkles className="h-3.5 w-3.5 text-[#eab308]" />
+                  <span>✦ VICTORY POSE · 战斗胜利定格 ✦</span>
+                  <Sparkles className="h-3.5 w-3.5 text-[#e11d48]" />
+                </div>
+                <div className="flex items-center justify-around gap-2">
+                  {(() => {
+                    const items = summary.coopSummary
+                      ? [
+                          {
+                            sid: summary.coopSummary.p1.skinId,
+                            def: SKIN_CATALOG[summary.coopSummary.p1.skinId] ?? SKIN_CATALOG.phoebe_default,
+                            badge: `P1 · ${CHAR_NAME[summary.coopSummary.p1.char]}`,
+                          },
+                          {
+                            sid: summary.coopSummary.p2.skinId,
+                            def: SKIN_CATALOG[summary.coopSummary.p2.skinId] ?? SKIN_CATALOG.phrolova_default,
+                            badge: `P2 · ${CHAR_NAME[summary.coopSummary.p2.char]}`,
+                          },
+                          ...(summary.coopSummary.p3
+                            ? [{
+                                sid: summary.coopSummary.p3.skinId,
+                                def: SKIN_CATALOG[summary.coopSummary.p3.skinId] ?? SKIN_CATALOG.zani_default,
+                                badge: `P3 · ${CHAR_NAME[summary.coopSummary.p3.char]}`,
+                              }]
+                            : []),
+                        ]
+                      : (summary.squadRoster && summary.squadRoster.length > 0 ? summary.squadRoster : (['phoebe', 'phrolova'] as CharacterId[])).map((cid) => {
+                          const sid: SkinId = summary.squadSkins?.[cid] ?? (cid === 'phoebe' ? (summary.phoebeSkinId ?? 'phoebe_default') : cid === 'phrolova' ? (summary.phrolovaSkinId ?? 'phrolova_default') : CHAR_DEF_SKIN[cid]);
+                          return {
+                            sid,
+                            def: SKIN_CATALOG[sid] ?? SKIN_CATALOG[CHAR_DEF_SKIN[cid]],
+                            badge: CHAR_NAME[cid],
+                          };
+                        });
+                    return items.map((item, idx) => (
+                      <div key={`${item.sid}-${idx}`} className="relative flex flex-col items-center">
+                        <div className="relative flex h-24 w-24 items-center justify-center sm:h-28 sm:w-28">
+                          <div
+                            className="pointer-events-none absolute inset-1 rounded-full border-2 border-dashed animate-[spin_12s_linear_infinite]"
+                            style={{ borderColor: item.def.haloColor }}
+                          />
+                          <div
+                            className="pointer-events-none absolute inset-3 rounded-full opacity-25"
+                            style={{ backgroundColor: item.def.haloColor }}
+                          />
+                          <img
+                            src={getVictoryPoseUrl(item.sid)}
+                            alt={item.def.name}
+                            onError={(ev) => {
+                              const img = ev.currentTarget;
+                              if (!img.dataset.fb) {
+                                img.dataset.fb = '1';
+                                img.src = getSkinUrl(item.sid);
+                              }
+                            }}
+                            className="relative z-10 h-22 w-22 object-contain drop-shadow animate-[bounce_2.8s_ease-in-out_infinite] sm:h-26 sm:w-26"
+                          />
+                        </div>
+                        <span className="mt-0.5 rounded-full border border-ink bg-white px-2 py-0.5 text-[10px] font-black text-ink">
+                          {item.badge} · {item.def.name}
+                        </span>
+                      </div>
+                    ));
+                  })()}
+                </div>
+              </div>
+            )}
+
             <div className="flex items-center justify-center gap-4">
               <img src={getEmoteUrl('phoebe', summary.phoebeEmote)} alt="" className="h-18 w-18 rounded-2xl border-2 border-ink bg-[#e0ecff] object-contain p-1" />
               <div className="rounded-2xl border-2 border-ink bg-white px-3 py-2 text-xs font-black">{summary.commentary}</div>
               <img src={getEmoteUrl('phrolova', summary.phrolovaEmote)} alt="" className="h-18 w-18 rounded-2xl border-2 border-ink bg-[#fce7f3] object-contain p-1" />
             </div>
 
+            {summary.ghostCode && (
+              <div className="flex flex-col gap-1.5 rounded-2xl border-2 border-[#ca8a04] bg-[#fefce8] p-2.5 text-left">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-black text-[#854d0e]">
+                    👻 已生成全息「幽灵竞速码」{summary.ghostDeltaSec !== undefined ? `（对比目标幽灵：${summary.ghostDeltaSec <= 0 ? `${summary.ghostDeltaSec.toFixed(2)}s 领先！` : `+${summary.ghostDeltaSec.toFixed(2)}s`}）` : ''}
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="gameover-copy-ghost-code"
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(summary.ghostCode!);
+                      setCopiedGhost(true);
+                      window.setTimeout(() => setCopiedGhost(false), 1800);
+                    }}
+                    className="storybook-btn flex items-center gap-1 rounded-xl bg-[#fde047] px-2.5 py-1 text-[11px] font-black text-ink"
+                  >
+                    {copiedGhost ? <Check className="h-3.5 w-3.5 text-green-700" /> : <Copy className="h-3.5 w-3.5" />}
+                    {copiedGhost ? '已复制幽灵码!' : '复制 GH33 幽灵码'}
+                  </button>
+                </div>
+                <div data-testid="gameover-ghost-code" className="truncate rounded-lg border border-ink/30 bg-white px-2 py-1 font-mono text-[10px] font-bold text-[#854d0e] select-all">
+                  {summary.ghostCode}
+                </div>
+              </div>
+            )}
+
+            {summary.workshopCode && (
+              <div className="flex items-center justify-between gap-2 rounded-2xl border-2 border-[#7c3aed] bg-[#f5f3ff] px-3 py-2 text-xs font-black text-[#581c87]">
+                <span className="truncate">🛠 工坊关卡「{summary.workshopTitle}」分享码：{summary.workshopCode}</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(summary.workshopCode!);
+                    setCopiedWorkshop(true);
+                    window.setTimeout(() => setCopiedWorkshop(false), 1800);
+                  }}
+                  className="storybook-btn shrink-0 rounded-xl bg-[#fde047] px-2.5 py-1 text-[10px] font-black text-ink"
+                >
+                  {copiedWorkshop ? '已复制' : '复制分享码'}
+                </button>
+              </div>
+            )}
+
             {summary.coopSummary && (
               <div className="rounded-2xl border-2 border-ink bg-gradient-to-b from-[#fffbeb] to-[#fdf2f8] p-3">
                 <div className="mb-2 flex flex-wrap items-center justify-between gap-1 text-xs font-black">
-                  <span className="text-ink">🤝 2P 联机贡献对比（房间 #{summary.coopSummary.roomCode}）</span>
+                  <span className="text-ink">
+                    {summary.coopSummary.pvpve
+                      ? `⚔ 2P 竞速捣乱赛战报 · ${summary.coopSummary.pvpve.reason}`
+                      : `🤝 ${summary.coopSummary.p3 ? '3P 三人' : '2P 双人'}联机贡献对比（房间 #${summary.coopSummary.roomCode}）`}
+                  </span>
                   {summary.coopSummary.overloadCount > 0 && (
                     <span className="rounded-full border border-ink bg-[#fde047] px-2.5 py-0.5 text-[10px] text-[#92400e]">
-                      ⚡ 双人超载合体 ×{summary.coopSummary.overloadCount}
+                      ⚡ {summary.coopSummary.p3 ? '三重合奏超载' : '双人超载'} ×{summary.coopSummary.overloadCount}
                     </span>
                   )}
                 </div>
+                {summary.coopSummary.pvpve && (
+                  <div className="mb-2 grid grid-cols-2 gap-2 rounded-xl border border-ink/40 bg-white p-2 text-[11px] font-black">
+                    <div className="text-[#0369a1]">P1：第 {summary.coopSummary.pvpve.p1Waves}/5 波 · 积分 {summary.coopSummary.pvpve.p1Score} · 捣乱 {summary.coopSummary.pvpve.p1Disruptions} 次</div>
+                    <div className="text-right text-[#be185d]">P2：第 {summary.coopSummary.pvpve.p2Waves}/5 波 · 积分 {summary.coopSummary.pvpve.p2Score} · 捣乱 {summary.coopSummary.pvpve.p2Disruptions} 次</div>
+                  </div>
+                )}
                 {(() => {
                   const p1 = summary.coopSummary!.p1;
                   const p2 = summary.coopSummary!.p2;
-                  const sumDmg = p1.damage + p2.damage;
-                  const p1Pct = sumDmg > 0 ? Math.round((p1.damage / sumDmg) * 100) : 50;
-                  const p2Pct = sumDmg > 0 ? 100 - p1Pct : 50;
+                  const p3 = summary.coopSummary!.p3;
+                  const players = p3 ? [p1, p2, p3] : [p1, p2];
+                  const sumDmg = p1.damage + p2.damage + (p3?.damage ?? 0);
+                  const p1Pct = sumDmg > 0 ? Math.round((p1.damage / sumDmg) * 100) : (p3 ? 34 : 50);
+                  const p2Pct = sumDmg > 0 ? (p3 ? Math.round((p2.damage / sumDmg) * 100) : 100 - p1Pct) : (p3 ? 33 : 50);
+                  const p3Pct = p3 ? Math.max(0, 100 - p1Pct - p2Pct) : 0;
                   return (
                     <>
-                      <div className="mb-1 flex justify-between text-[11px] font-black">
-                        <span className="text-[#0369a1]">P1 ({p1.char === 'phoebe' ? '菲比' : '弗洛洛'}) {p1Pct}% · {p1.damage}</span>
-                        <span className="text-[#be185d]">{p2.damage} · {p2Pct}% P2 ({p2.char === 'phoebe' ? '菲比' : '弗洛洛'})</span>
+                      <div className="mb-1 flex flex-wrap justify-between text-[11px] font-black">
+                        <span className="text-[#0369a1]">P1 ({CHAR_NAME[p1.char]}) {p1Pct}% · {p1.damage}</span>
+                        <span className="text-[#be185d]">P2 ({CHAR_NAME[p2.char]}) {p2Pct}% · {p2.damage}</span>
+                        {p3 && <span className="text-[#15803d]">P3 ({CHAR_NAME[p3.char]}) {p3Pct}% · {p3.damage}</span>}
                       </div>
                       <div className="mb-2.5 flex h-4 w-full overflow-hidden rounded-full border-2 border-ink bg-white">
                         <div className="h-full bg-[#38bdf8]" style={{ width: `${p1Pct}%` }} />
                         <div className="h-full bg-[#ec4899]" style={{ width: `${p2Pct}%` }} />
+                        {p3 && <div className="h-full bg-[#22c55e]" style={{ width: `${p3Pct}%` }} />}
                       </div>
-                      <div className="grid grid-cols-2 gap-2">
-                        {([p1, p2] as const).map((pl) => (
+                      <div className={`grid gap-2 ${p3 ? 'grid-cols-1 sm:grid-cols-3' : 'grid-cols-2'}`}>
+                        {players.map((pl) => (
                           <div key={pl.slot} className="flex items-center gap-2 rounded-xl border border-ink/40 bg-white p-2 text-[10px] font-black">
                             <img src={getSkinUrl(pl.skinId)} alt="" className="h-14 w-11 shrink-0 object-contain" />
                             <div className="flex-1 leading-tight">
-                              <div className={pl.slot === 'p1' ? 'text-[#0284c7]' : 'text-[#be185d]'}>
-                                {pl.slot.toUpperCase()} · {pl.char === 'phoebe' ? '菲比' : '弗洛洛'}
+                              <div className={pl.slot === 'p1' ? 'text-[#0284c7]' : pl.slot === 'p2' ? 'text-[#be185d]' : 'text-[#15803d]'}>
+                                {pl.slot.toUpperCase()} · {CHAR_NAME[pl.char]}
                               </div>
                               <div>伤害：{pl.damage} · 峰值 {pl.peakDps}/s</div>
-                              <div>弹反：{pl.parries} · 闪避：{pl.perfectDodges} · 救援：{pl.rescues}</div>
+                              <div>弹反：{pl.parries} · 闪避：{pl.perfectDodges} · 救：{pl.rescues}</div>
                               {pl.weaponId && (
                                 <div className="mt-0.5 flex items-center gap-1 text-[#b45309]">
                                   <img src={getWeaponUrl(pl.weaponId)} alt="" className="h-4 w-4 object-contain" />
@@ -231,17 +407,31 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({ summary, onOpenPos
             </div>
 
             <div className="flex flex-wrap justify-center gap-2">
-              {summary.equippedPhoebeWeapon && (
-                <span className="inline-flex items-center gap-1 rounded-xl border border-ink bg-[#fef9c3] px-2.5 py-1 text-[11px] font-black">
-                  菲比：<img src={getWeaponUrl(summary.equippedPhoebeWeapon.id)} alt="" className="h-5 w-5 object-contain" /> {WEAPON_DEFS[summary.equippedPhoebeWeapon.id].name} R{summary.equippedPhoebeWeapon.refine}
-                </span>
-              )}
-              {summary.equippedPhrolovaWeapon && (
-                <span className="inline-flex items-center gap-1 rounded-xl border border-ink bg-[#ffe4e6] px-2.5 py-1 text-[11px] font-black">
-                  弗洛洛：<img src={getWeaponUrl(summary.equippedPhrolovaWeapon.id)} alt="" className="h-5 w-5 object-contain" /> {WEAPON_DEFS[summary.equippedPhrolovaWeapon.id].name} R{summary.equippedPhrolovaWeapon.refine}
-                </span>
-              )}
+              {(summary.squadRoster && summary.squadRoster.length > 0 ? summary.squadRoster : (['phoebe', 'phrolova'] as CharacterId[])).map((cid) => {
+                const weap = summary.squadWeapons?.[cid] ?? (cid === 'phoebe' ? summary.equippedPhoebeWeapon : cid === 'phrolova' ? summary.equippedPhrolovaWeapon : null);
+                if (!weap) return null;
+                return (
+                  <span key={cid} className="inline-flex items-center gap-1 rounded-xl border border-ink bg-[#fef9c3] px-2.5 py-1 text-[11px] font-black">
+                    {CHAR_NAME[cid]}：<img src={getWeaponUrl(weap.id)} alt="" className="h-5 w-5 object-contain" /> {WEAPON_DEFS[weap.id].name} R{weap.refine}
+                  </span>
+                );
+              })}
             </div>
+
+            {summary.mode === 'illusive' && summary.illusiveRelicIds && summary.illusiveRelicIds.length > 0 && (
+              <div className="flex flex-wrap justify-center gap-1 rounded-2xl border-2 border-[#7c3aed] bg-[#f5f3ff] p-2">
+                <span className="w-full text-center text-[10px] font-black text-[#6b21a8]">🌌 本局收集构筑遗物 ({summary.illusiveRelicIds.length})</span>
+                {summary.illusiveRelicIds.slice(0, 10).map((rid) => {
+                  const d = ILLUSIVE_RELIC_MAP[rid];
+                  if (!d) return null;
+                  return (
+                    <span key={rid} className="rounded-lg border border-ink bg-white px-2 py-0.5 text-[10px] font-black">
+                      {d.icon} {d.name}
+                    </span>
+                  );
+                })}
+              </div>
+            )}
 
             {summary.mainEcho && (
               <div className="flex items-center justify-center gap-3 rounded-2xl border-2 border-ink bg-[#fef9c3] p-2 text-xs font-black">
@@ -271,7 +461,7 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({ summary, onOpenPos
                   <span>弹反成功率 {parryRate}%</span>
                 </div>
                 {PIE_COLORS.map((seg) => {
-                  const val = Math.round(summary.damageBreakdown[seg.key]);
+                  const val = Math.round(summary.damageBreakdown[seg.key] ?? 0);
                   const pct = Math.round((val / bdTotal) * 100);
                   return (
                     <div key={seg.key} className="flex items-center justify-between gap-2">
@@ -288,7 +478,7 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({ summary, onOpenPos
 
         <div className="flex flex-wrap gap-2">
           <button type="button" onClick={onOpenPoster} className="storybook-btn flex flex-1 items-center justify-center gap-1 rounded-2xl bg-[#fde047] py-2.5 text-sm font-black">
-            <ImageIcon className="h-4 w-4" />{summary.coopSummary ? 'v3.2 双人典藏海报 PNG' : '典藏海报 PNG'}
+            <ImageIcon className="h-4 w-4" />{summary.coopSummary ? (summary.coopSummary.p3 ? 'v3.3 三人典藏海报 PNG' : 'v3.3 联机典藏海报 PNG') : '典藏海报 PNG'}
           </button>
           <button type="button" onClick={handleCopy} className="storybook-btn flex items-center gap-1 rounded-2xl bg-[#fce7f3] px-4 py-2.5 text-sm font-black">{copied ? <Check className="h-4 w-4 text-green-600" /> : <Copy className="h-4 w-4" />}{copied ? '已复制' : '分享种子'}</button>
         </div>

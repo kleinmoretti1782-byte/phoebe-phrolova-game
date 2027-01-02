@@ -3,6 +3,7 @@ import type {
   BiomeStage,
   CharacterId,
   CoopRunSummary,
+  CoopSlot,
   DamageBreakdown,
   DifficultyId,
   DpsSample,
@@ -12,9 +13,11 @@ import type {
   ElementType,
   EmoteIndex,
   GameMode,
+  IllusiveHudState,
   PhoebeStance,
   PhrolovaNoteType,
   SkinId,
+  SonataId,
   UpgradeChoice,
   UpgradeMetaphorId,
   WeaponId,
@@ -22,9 +25,11 @@ import type {
 import type { HeroActionPose } from '../engine/ActionSpriteManager';
 import type { GroundDecalKind } from '../engine/VFXEngine';
 import type { GroundZoneKind, ProjectileKind } from '../game/Entities';
+import type { SelectableMapId } from '../game/MapRegistry';
 import { WssRelayTransport } from './WssRelayTransport';
 
 export type CoopRole = 'none' | 'host' | 'client';
+export type CoopGuestSlot = 'p2' | 'p3';
 export type CoopConnectionStatus = 'idle' | 'creating' | 'waiting' | 'joining' | 'connected' | 'disconnected' | 'error';
 export type CoopTransportMode = 'none' | 'p2p' | 'relay';
 export type CoopConnectPreference = 'auto' | 'relay';
@@ -36,7 +41,7 @@ export interface CustomTurnConfig {
 }
 
 export interface CoopPlayerProfile {
-  slot: 'p1' | 'p2';
+  slot: CoopSlot;
   name: string;
   char: CharacterId;
   skinId: SkinId;
@@ -44,6 +49,9 @@ export interface CoopPlayerProfile {
   weaponRefine: number;
   mainEchoId: EchoId;
   metamorphIds?: UpgradeMetaphorId[];
+  titleId?: string | null;
+  activeSonata5?: SonataId | null;
+  resonanceChain?: number;
 }
 
 export interface CoopHeroSnap {
@@ -84,6 +92,14 @@ export interface CoopHeroSnap {
   dualCharge: number;
   downedSec: number;
   rescueProg: number;
+  airH?: number;
+  hitStun?: number;
+  zaniBlaze?: number;
+  zaniBerserk?: number;
+  skReviveReady?: boolean;
+  activeSonata5?: SonataId | null;
+  titleId?: string | null;
+  resonanceChain?: number;
   parries: number;
   dodges: number;
   rescues: number;
@@ -121,11 +137,14 @@ export interface CoopEnemySnap {
   laserAng: number;
   phase: number;
   aiState: 'idle' | 'chase' | 'windup' | 'attack' | 'retreat' | 'leap';
+  loreleiNight?: boolean;
+  loreleiShield?: number;
+  arenaZone?: 0 | 1;
 }
 
 export interface CoopProjSnap {
   id: number;
-  actor: 'p1' | 'p2' | 'enemy';
+  actor: CoopSlot | 'enemy';
   kind: ProjectileKind;
   x: number;
   y: number;
@@ -135,6 +154,26 @@ export interface CoopProjSnap {
   rot: number;
   color: string;
   parryable?: boolean;
+}
+
+export interface CoopPvpveSnap {
+  p1Wave: number;
+  p2Wave: number;
+  totalWaves: number;
+  p1Score: number;
+  p2Score: number;
+  p1Pts: number;
+  p2Pts: number;
+  p1Smoke: number;
+  p2Smoke: number;
+  p1Chaos: 'none' | 'haste' | 'gravity' | 'flame';
+  p1ChaosSec: number;
+  p2Chaos: 'none' | 'haste' | 'gravity' | 'flame';
+  p2ChaosSec: number;
+  p1Disrupts: number;
+  p2Disrupts: number;
+  p1Alert: string | null;
+  p2Alert: string | null;
 }
 
 export interface CoopWorldSnapshot {
@@ -149,6 +188,13 @@ export interface CoopWorldSnapshot {
   towerChoosingDoor: boolean;
   hologramBossIndex: number;
   hologramInterludeSec: number;
+  finaleStage?: number;
+  finaleSupplyActive?: boolean;
+  finaleSupplySec?: number;
+  finaleP1Picked?: boolean;
+  finaleP2Picked?: boolean;
+  finaleP3Picked?: boolean;
+  selectedMapId?: SelectableMapId;
   arenaRingActive: boolean;
   arenaRingRadius: number;
   arenaHalfW: number;
@@ -164,23 +210,34 @@ export interface CoopWorldSnapshot {
   staggerCount: number;
   perfectDodges: number;
   p1: CoopHeroSnap;
-  p2: CoopHeroSnap;
+  p2?: CoopHeroSnap;
+  p3?: CoopHeroSnap;
   enemies: CoopEnemySnap[];
   projs: CoopProjSnap[];
   rings: Array<{ id: number; x: number; y: number; r: number }>;
   lilies: Array<{ x: number; y: number }>;
   zones: Array<{ id: number; kind: GroundZoneKind; x: number; y: number; r: number; life: number; maxLife: number; owner: 'friendly' | 'enemy' }>;
-  drops: Array<{ id: number; echoId: EchoId; cost: EchoCost; rarity: EchoRarity; shiny: boolean; x: number; y: number; p1?: 1; p2?: 1 }>;
-  pickups: Array<{ id: number; kind: 'xp' | 'skewer' | 'ticket'; x: number; y: number; p1?: 1; p2?: 1 }>;
+  drops: Array<{ id: number; echoId: EchoId; cost: EchoCost; rarity: EchoRarity; shiny: boolean; x: number; y: number; p1?: 1; p2?: 1; p3?: 1 }>;
+  pickups: Array<{ id: number; kind: 'xp' | 'skewer' | 'ticket'; x: number; y: number; p1?: 1; p2?: 1; p3?: 1 }>;
   hecate: { x: number; y: number; life: number; slashAnim: number; slashAng: number } | null;
+  stellarDomain?: { x: number; y: number; r: number; stage: 1 | 2 | 3; life: number } | null;
   lasers: Array<{ x1: number; y1: number; x2: number; y2: number; color: string; w: number; life: number; maxLife: number; owner: 'friendly' | 'enemy' }>;
   intermissionP1Ready?: boolean;
   intermissionP2Ready?: boolean;
-  towerVote?: { p1: 'tune' | 'metamorph' | 'skewer' | null; p2: 'tune' | 'metamorph' | 'skewer' | null; sec: number } | null;
-  trainingFlags?: { infiniteHp: boolean; infiniteEnergy: boolean; fullConcerto: boolean; zeroEchoCd: boolean };
-  dummyDps?: { p1: number; p1Tot: number; p2: number; p2Tot: number };
-  overloadPrompt?: { initiator: 'p1' | 'p2'; sec: number } | null;
-  levelUpSync?: { active: boolean; level: number; p1Done: boolean; p2Done: boolean; sec: number } | null;
+  intermissionP3Ready?: boolean;
+  towerVote?: {
+    p1: 'tune' | 'metamorph' | 'skewer' | null;
+    p2: 'tune' | 'metamorph' | 'skewer' | null;
+    p3?: 'tune' | 'metamorph' | 'skewer' | null;
+    sec: number;
+  } | null;
+  trainingFlags?: { infiniteHp: boolean; infiniteEnergy: boolean; fullConcerto: boolean; zeroEchoCd: boolean; maxResonanceS6?: boolean };
+  dummyDps?: { p1: number; p1Tot: number; p2: number; p2Tot: number; p3?: number; p3Tot?: number };
+  overloadPrompt?: { initiator: CoopSlot; sec: number; pressedCount?: number; neededCount?: number } | null;
+  levelUpSync?: { active: boolean; level: number; p1Done: boolean; p2Done: boolean; p3Done?: boolean; sec: number } | null;
+  brokenObstacleIds?: number[];
+  pvpve?: CoopPvpveSnap | null;
+  customStage?: { title: string; wave: number; totalWaves: number; bossPhase: boolean; code: string } | null;
 }
 
 export type CoopVfxKind =
@@ -200,10 +257,16 @@ export type CoopVfxKind =
   | 'dmg_num'
   | 'feathers'
   | 'emote'
-  | 'judgment';
+  | 'judgment'
+  | 'firework_boom'
+  | 'ice_shatter'
+  | 'portal_warp'
+  | 'plunge_slam'
+  | 'domain_dim'
+  | 'quickswap_ghost';
 
 export interface CoopVfxEvent {
-  actor: 'p1' | 'p2' | 'sys';
+  actor: CoopSlot | 'sys';
   kind: CoopVfxKind;
   x: number;
   y: number;
@@ -240,17 +303,22 @@ export type CoopPacket =
   | { t: 'PING'; ts: number }
   | { t: 'PONG'; ts: number }
   | { t: 'RTT_SYNC'; rttMs: number }
+  | { t: 'ASSIGN_SLOT'; slot: CoopGuestSlot }
+  | { t: 'GUEST_LEFT'; slot: CoopGuestSlot; reason: string }
   | { t: 'HELLO'; profile: CoopPlayerProfile }
   | {
       t: 'LOBBY_STATE';
       roomCode: string;
       host: CoopPlayerProfile;
-      client: CoopPlayerProfile | null;
-      clientReady: boolean;
+      guests: Partial<Record<CoopGuestSlot, { profile: CoopPlayerProfile; ready: boolean }>>;
+      client?: CoopPlayerProfile | null;
+      clientReady?: boolean;
       mode: GameMode;
       difficulty: DifficultyId;
       seed: string;
       crisisIds: string[];
+      mapId?: SelectableMapId;
+      workshopCode?: string;
     }
   | { t: 'CLIENT_UPDATE'; profile: CoopPlayerProfile; ready: boolean }
   | {
@@ -259,15 +327,22 @@ export type CoopPacket =
       mode: GameMode;
       difficulty: DifficultyId;
       crisisIds: string[];
+      mapId?: SelectableMapId;
+      workshopCode?: string;
       p1: CoopPlayerProfile;
-      p2: CoopPlayerProfile;
+      p2?: CoopPlayerProfile;
+      p3?: CoopPlayerProfile;
     }
   | { t: 'INPUT'; data: ClientInputPacket }
   | { t: 'SNAP'; data: CoopWorldSnapshot }
   | { t: 'VFX'; data: CoopVfxEvent }
-  | { t: 'EMOTE_EVENT'; slot: 'p1' | 'p2'; char: CharacterId; emote: EmoteIndex }
-  | { t: 'REST_READY'; slot: 'p1' | 'p2'; ready: boolean }
-  | { t: 'TOWER_VOTE'; slot: 'p1' | 'p2'; door: 'tune' | 'metamorph' | 'skewer' }
+  | { t: 'EMOTE_EVENT'; slot: CoopSlot; char: CharacterId; emote: EmoteIndex }
+  | { t: 'REST_READY'; slot: CoopSlot; ready: boolean }
+  | { t: 'TOWER_VOTE'; slot: CoopSlot; door: 'tune' | 'metamorph' | 'skewer' }
+  | { t: 'FINALE_SUPPLY_PICK'; slot: CoopSlot; choice: 'heal50' | 'atk20' | 'reset_ult' }
+  | { t: 'ILLUSIVE_STATE'; state: IllusiveHudState }
+  | { t: 'ILLUSIVE_VOTE'; kind: 'node' | 'event'; targetId: string }
+  | { t: 'ILLUSIVE_ACTION'; action: 'buy' | 'camp_heal' | 'camp_upgrade' | 'reward_pick' | 'ready' | 'event_continue'; targetId?: string }
   | { t: 'LEVELUP_START'; level: number; choices: UpgradeChoice[]; sec: number }
   | { t: 'LEVELUP_PICK'; id: UpgradeMetaphorId }
   | {
@@ -277,6 +352,7 @@ export type CoopPacket =
       timeSec: number;
       p1Dmg: number;
       p2Dmg: number;
+      p3Dmg?: number;
       parryCount: number;
       staggerCount: number;
       perfectDodges: number;
@@ -292,12 +368,21 @@ export type CoopPacket =
 
 type RelayEnvelope =
   | { _sys: 'RELAY_JOIN'; sid: string }
-  | { _sys: 'RELAY_ACK'; sid: string }
+  | { _sys: 'RELAY_ACK'; sid: string; slot: CoopGuestSlot }
   | { _sys: 'RELAY_BUSY'; sid: string }
-  | { _sys: 'DATA'; sid: string; pkt: CoopPacket };
+  | { _sys: 'DATA'; sid: string; toSid?: string; pkt: CoopPacket };
+
+interface HostGuestLink {
+  slot: CoopGuestSlot;
+  transport: 'p2p' | 'relay';
+  conn: DataConnection | null;
+  relaySid: string;
+  lastHeardAt: number;
+  rttMs: number;
+}
 
 const PEER_PREFIX = 'ww-coop-';
-const RELAY_TOPIC_PREFIX = 'wwcoop/v32/';
+const RELAY_TOPIC_PREFIX = 'wwcoop/v33/';
 const ROOM_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const HEARTBEAT_INTERVAL_MS = 1000;
 const HEARTBEAT_TIMEOUT_MS = 12000;
@@ -328,11 +413,6 @@ export function saveCustomTurnConfig(cfg: CustomTurnConfig): void {
   }
 }
 
-/**
- * China-first verified STUN servers + optional user-configured TURN relay.
- * Ordered so mainland Chinese ISPs resolve public srflx candidates in <50ms
- * without blocking on unreachable Google STUN.
- */
 function buildIceServers(): RTCIceServer[] {
   const servers: RTCIceServer[] = [
     { urls: 'stun:stun.miwifi.com:3478' },
@@ -406,20 +486,20 @@ export interface CoopNetworkCallbacks {
     transportMode?: CoopTransportMode
   ) => void;
   onRttUpdate?: (rttMs: number) => void;
-  onPacket?: (pkt: CoopPacket) => void;
+  onPacket?: (pkt: CoopPacket, fromSlot?: CoopSlot) => void;
+  onGuestLeft?: (slot: CoopGuestSlot, reason: string) => void;
   onPeerDisconnected?: (reason: string) => void;
 }
 
 /**
- * Dual-Engine Zero-Backend 2P Co-op Transport (v3.2.1):
- * 1) Primary: WebRTC P2P DataChannel via PeerJS with China-first verified STUN servers
- *    (MiWiFi / Bilibili / Cloudflare / Metered / Twilio) + Host signaling auto-keepalive.
- * 2) Automatic Fallback: Pure-TypeScript MQTT-over-WSS Cloud Relay (EMQX / HiveMQ)
- *    that kicks in automatically within 6.5s when Symmetric NAT, 4G/5G CGNAT, or firewalls
- *    block P2P ICE hole-punching — or can be selected directly for 1-second instant join.
+ * Star-Topology 3P Co-op Transport (v3.3 M7):
+ * - Host (P1) accepts up to 2 simultaneous Guests (P2 & P3), each independently via
+ *   WebRTC P2P DataChannel OR WSS Cloud Relay (EMQX / HiveMQ)!
+ * - Single-guest disconnect removes ONLY that guest without dropping the room or remaining player.
  */
 export class CoopNetwork {
   public role: CoopRole = 'none';
+  public localSlot: CoopSlot = 'p1';
   public status: CoopConnectionStatus = 'idle';
   public transportMode: CoopTransportMode = 'none';
   public roomCode = '';
@@ -428,7 +508,10 @@ export class CoopNetwork {
   public stageText = '';
 
   private peer: Peer | null = null;
-  private conn: DataConnection | null = null;
+  // Client-only single link to host
+  private clientConn: DataConnection | null = null;
+  // Host-only star map: up to 2 guests ('p2' | 'p3')
+  private hostGuests = new Map<CoopGuestSlot, HostGuestLink>();
   private relay: WssRelayTransport | null = null;
   private relaySessionId = '';
 
@@ -457,8 +540,39 @@ export class CoopNetwork {
     }
   };
 
+  private readonly onPageUnload = () => {
+    if (this.isConnected()) {
+      try {
+        this.send({
+          t: 'BYE',
+          reason: this.role === 'host' ? '房主关闭页面，房间已解散' : `${this.localSlot.toUpperCase()} 关闭页面离开房间`,
+        });
+      } catch {
+        // ignore unload errors
+      }
+    }
+  };
+
   public setCallbacks(cb: CoopNetworkCallbacks): void {
     this.callbacks = cb;
+  }
+
+  public getConnectedGuestSlots(): CoopGuestSlot[] {
+    return Array.from(this.hostGuests.keys());
+  }
+
+  public hasRelayGuest(): boolean {
+    if (this.role === 'client') return this.transportMode === 'relay';
+    for (const g of this.hostGuests.values()) {
+      if (g.transport === 'relay') return true;
+    }
+    return false;
+  }
+
+  private pickFreeGuestSlot(): CoopGuestSlot | null {
+    if (!this.hostGuests.has('p2')) return 'p2';
+    if (!this.hostGuests.has('p3')) return 'p3';
+    return null;
   }
 
   private emitStatus(status: CoopConnectionStatus, err = '', stage = ''): void {
@@ -490,6 +604,10 @@ export class CoopNetwork {
   private bindVisibilityListener(): void {
     if (!this.visibilityBound && typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', this.onVisibilityChange);
+      if (typeof window !== 'undefined') {
+        window.addEventListener('pagehide', this.onPageUnload);
+        window.addEventListener('beforeunload', this.onPageUnload);
+      }
       this.visibilityBound = true;
     }
   }
@@ -497,33 +615,33 @@ export class CoopNetwork {
   private unbindVisibilityListener(): void {
     if (this.visibilityBound && typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', this.onVisibilityChange);
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('pagehide', this.onPageUnload);
+        window.removeEventListener('beforeunload', this.onPageUnload);
+      }
       this.visibilityBound = false;
     }
   }
 
-  /**
-   * Host creates a 6-character room listening simultaneously on BOTH PeerJS P2P
-   * and WSS Cloud Relay so any guest (LAN, cross-ISP, 4G/5G Symmetric NAT) can join seamlessly.
-   */
   public createRoom(preferredCode?: string, retryCount = 0): void {
     this.disconnect(true);
     this.manualClosing = false;
     this.role = 'host';
+    this.localSlot = 'p1';
     this.transportMode = 'none';
     this.peerReady = false;
     this.relayReady = false;
     this.peerFailed = false;
     this.relayFailed = false;
     this.relaySessionId = '';
+    this.hostGuests.clear();
     this.roomCode = preferredCode ? normalizeRoomCode(preferredCode) : generateRoomCode(6);
     if (this.roomCode.length < 4) this.roomCode = generateRoomCode(6);
-    this.emitStatus('creating', '', '正在建立双通道房间（P2P 直连 + 云端中继）…');
+    this.emitStatus('creating', '', '正在建立 3P 双通道房间（P2P 直连 + 云端中继）…');
     this.bindVisibilityListener();
 
-    // 1) Start WSS Cloud Relay listener in parallel (fast <400ms, never blocked by NAT!)
     this.startHostRelay(this.roomCode);
 
-    // 2) Start PeerJS P2P listener with China-first STUN & auto-keepalive
     const peerId = `${PEER_PREFIX}${this.roomCode}`;
     const peer = new Peer(peerId, {
       debug: 0,
@@ -534,16 +652,13 @@ export class CoopNetwork {
     peer.on('open', () => {
       if (this.peer !== peer || this.manualClosing) return;
       this.peerReady = true;
-      if (this.status === 'creating') {
-        this.emitStatus('waiting', '', this.relayReady ? '双通道就绪（P2P + 云端中继监听中）' : 'P2P 信令就绪，正在同步云端中继…');
-      } else if (this.status === 'waiting') {
-        this.emitStatus('waiting', '', this.relayReady ? '双通道就绪（P2P + 云端中继监听中）' : 'P2P 信令监听中');
+      if (this.status === 'creating' || this.status === 'waiting') {
+        this.emitStatus('waiting', '', this.relayReady ? '双通道就绪（最多支持 3P 同屏 · P2P + 云端中继）' : 'P2P 信令就绪，正在同步云端中继…');
       }
     });
 
     peer.on('disconnected', () => {
       if (this.peer !== peer || this.manualClosing || peer.destroyed) return;
-      // Auto-keepalive: PeerJS 0.peerjs.com drops idle WebSockets after ~45s or tab switch!
       if (this.peerReconnectTimer !== null) window.clearTimeout(this.peerReconnectTimer);
       this.peerReconnectTimer = window.setTimeout(() => {
         if (this.peer === peer && !this.manualClosing && !peer.destroyed && peer.disconnected) {
@@ -558,24 +673,19 @@ export class CoopNetwork {
 
     peer.on('connection', (incoming) => {
       if (this.peer !== peer || this.manualClosing) return;
-      // Only allow 1 guest (2P co-op)
-      if (this.status === 'connected') {
-        try {
-          incoming.close();
-        } catch {
-          // ignore
-        }
+      const slot = this.pickFreeGuestSlot();
+      if (!slot) {
+        incoming.on('open', () => {
+          try {
+            incoming.send({ t: 'BYE', reason: '房间已满员（3/3）' } satisfies CoopPacket);
+            window.setTimeout(() => incoming.close(), 120);
+          } catch {
+            // ignore
+          }
+        });
         return;
       }
-      // Close any stale half-open previous connection before binding the new guest
-      if (this.conn && this.conn !== incoming) {
-        try {
-          this.conn.close();
-        } catch {
-          // ignore
-        }
-      }
-      this.bindPeerConnection(incoming);
+      this.bindHostPeerConnection(incoming, slot);
     });
 
     peer.on('error', (err: Error & { type?: string }) => {
@@ -585,15 +695,11 @@ export class CoopNetwork {
         return;
       }
       this.peerFailed = true;
-      if (this.status === 'connected' && this.transportMode === 'p2p') {
-        const msg = err.type === 'network' ? 'P2P 信令网络波动' : `房间异常: ${err.message || err.type || '未知错误'}`;
-        this.handleUnexpectedDrop(msg);
-      } else if (this.relayReady) {
-        // Relay is already alive! Keep the room open seamlessly via Cloud Relay!
+      if (this.relayReady) {
         if (this.status === 'creating' || this.status === 'waiting') {
-          this.emitStatus('waiting', '', '云端中继通道已就绪（好友可秒连）');
+          this.emitStatus('waiting', '', '云端中继通道已就绪（支持 2P / 3P 秒连）');
         }
-      } else if (this.relayFailed) {
+      } else if (this.relayFailed && this.hostGuests.size === 0) {
         const msg = err.type === 'network' ? '无法连接信令与中继节点，请检查网络' : `房间创建失败: ${err.message || err.type || '未知错误'}`;
         this.emitStatus('error', msg);
       }
@@ -611,8 +717,8 @@ export class CoopNetwork {
         this.relayReady = true;
         if (this.status === 'creating' || this.status === 'waiting') {
           const st = this.peerReady
-            ? `双通道就绪（P2P + ${label} 云端中继监听中）`
-            : `${label} 云端中继就绪（等待 P2 连入）`;
+            ? `双通道就绪（3P 星型联机 · P2P + ${label} 云端中继）`
+            : `${label} 云端中继就绪（等待 P2 / P3 连入）`;
           this.emitStatus('waiting', '', st);
         }
       },
@@ -623,16 +729,18 @@ export class CoopNetwork {
       onError: (reason) => {
         if (this.relay !== relay || this.manualClosing) return;
         this.relayFailed = true;
-        if (this.status === 'connected' && this.transportMode === 'relay') {
-          this.handleUnexpectedDrop(reason);
+        if (this.hostGuests.size > 0) {
+          for (const g of Array.from(this.hostGuests.values())) {
+            if (g.transport === 'relay') this.dropHostGuest(g.slot, reason);
+          }
         } else if (this.peerFailed && !this.peerReady) {
           this.emitStatus('error', reason);
         }
       },
       onClose: () => {
         if (this.relay !== relay || this.manualClosing) return;
-        if (this.status === 'connected' && this.transportMode === 'relay') {
-          this.handleUnexpectedDrop('云端中继连接已断开');
+        for (const g of Array.from(this.hostGuests.values())) {
+          if (g.transport === 'relay') this.dropHostGuest(g.slot, '云端中继连接已断开');
         }
       },
     });
@@ -640,12 +748,6 @@ export class CoopNetwork {
     relay.connect(0);
   }
 
-  /**
-   * Guest joins an existing 6-character room code.
-   * - `auto` (default): tries WebRTC P2P direct first (China-first STUN) for up to 6.5s,
-   *   then automatically falls back to WSS Cloud Relay on ICE failure or timeout.
-   * - `relay`: connects directly through WSS Cloud Relay in <1s (immune to Symmetric NAT / 4G/5G).
-   */
   public joinRoom(rawCode: string, preference: CoopConnectPreference = 'auto'): void {
     const code = normalizeRoomCode(rawCode);
     if (code.length < 4) {
@@ -655,6 +757,7 @@ export class CoopNetwork {
     this.disconnect(true);
     this.manualClosing = false;
     this.role = 'client';
+    this.localSlot = 'p2';
     this.transportMode = 'none';
     this.roomCode = code;
     this.relaySessionId = generateRoomCode(8);
@@ -672,7 +775,6 @@ export class CoopNetwork {
     });
     this.peer = peer;
 
-    // Hard 6.5s cap for WebRTC P2P hole-punching -> automatic Cloud Relay fallback!
     this.p2pFallbackTimer = window.setTimeout(() => {
       if (this.peer === peer && !this.manualClosing && this.status === 'joining') {
         this.fallbackClientToRelay(code, 'P2P 直连受 NAT/防火墙限制，已自动切换云端中继通道…');
@@ -686,16 +788,15 @@ export class CoopNetwork {
         reliable: true,
         serialization: 'json',
       });
-      this.bindPeerConnection(conn);
+      this.bindClientPeerConnection(conn);
     });
 
     peer.on('error', (err: Error & { type?: string }) => {
       if (this.peer !== peer || this.manualClosing) return;
       if (this.status === 'connected' && this.transportMode === 'p2p') {
         const msg = `联机连接错误: ${err.message || err.type || '未知错误'}`;
-        this.handleUnexpectedDrop(msg);
+        this.handleClientDrop(msg);
       } else if (this.status === 'joining') {
-        // Even on peer-unavailable or network error, try Cloud Relay once in case Host's PeerJS dropped!
         const reason =
           err.type === 'peer-unavailable'
             ? `P2P 信令未寻址到 #${code}，正在尝试云端中继通道寻房…`
@@ -705,36 +806,34 @@ export class CoopNetwork {
     });
   }
 
-  /** Cancel an in-progress join cleanly so the user is never stuck spinning. */
   public cancelJoin(): void {
     if (this.role === 'client' && this.status === 'joining') {
       this.disconnect(false);
     }
   }
 
-  /** Keep Host room alive with the same code when P2 drops while still in the lobby. */
   public resetHostToWaiting(notice?: string): void {
     if (this.role !== 'host') return;
     this.stopHeartbeat();
-    try {
-      this.conn?.close();
-    } catch {
-      // ignore
+    for (const g of this.hostGuests.values()) {
+      try {
+        g.conn?.close();
+      } catch {
+        // ignore
+      }
     }
-    this.conn = null;
+    this.hostGuests.clear();
     this.transportMode = 'none';
-    this.relaySessionId = '';
     this.rttMs = 0;
-    this.emitStatus('waiting', notice ?? '', '等待 P2 连入（P2P + 云端中继监听中）');
+    this.emitStatus('waiting', notice ?? '', '等待 P2 / P3 连入（3P 双通道监听中）');
   }
 
   private fallbackClientToRelay(code: string, stageMsg: string): void {
     if (this.manualClosing || this.status === 'connected') return;
     this.clearHandShakeTimers();
-    // Tear down stuck PeerJS attempt cleanly without touching role/roomCode
-    const oldConn = this.conn;
+    const oldConn = this.clientConn;
     const oldPeer = this.peer;
-    this.conn = null;
+    this.clientConn = null;
     this.peer = null;
     try {
       oldConn?.close();
@@ -765,7 +864,6 @@ export class CoopNetwork {
         if (this.relay !== relay || this.manualClosing || this.status !== 'joining') return;
         this.emitStatus('joining', '', `步骤 2/2：已接入 ${label} 云端中继，正在呼叫房主 #${code}…`);
         relay.publish({ _sys: 'RELAY_JOIN', sid } satisfies RelayEnvelope);
-        // Re-send join ping every 1.4s in case of brief packet jitter
         this.relayJoinRetryTimer = window.setInterval(() => {
           if (this.relay === relay && !this.manualClosing && this.status === 'joining') {
             relay.publish({ _sys: 'RELAY_JOIN', sid } satisfies RelayEnvelope);
@@ -780,7 +878,7 @@ export class CoopNetwork {
         if (this.relay !== relay || this.manualClosing) return;
         this.clearHandShakeTimers();
         if (this.status === 'connected' && this.transportMode === 'relay') {
-          this.handleUnexpectedDrop(reason);
+          this.handleClientDrop(reason);
         } else {
           this.emitStatus('error', reason);
         }
@@ -788,14 +886,13 @@ export class CoopNetwork {
       onClose: () => {
         if (this.relay !== relay || this.manualClosing) return;
         if (this.status === 'connected' && this.transportMode === 'relay') {
-          this.handleUnexpectedDrop('云端中继通道已断开');
+          this.handleClientDrop('云端中继通道已断开');
         }
       },
     });
     this.relay = relay;
     relay.connect(0);
 
-    // Hard timeout if host room does not reply on relay
     this.relayJoinTimer = window.setTimeout(() => {
       if (this.relay === relay && !this.manualClosing && this.status === 'joining') {
         this.clearHandShakeTimers();
@@ -803,38 +900,54 @@ export class CoopNetwork {
         this.relay = null;
         this.emitStatus(
           'error',
-          `未能连入房间 #${code}：请确认房主仍停留在「2P 联机大厅」且房间码无误（双方均需访问最新版线上页面）`
+          `未能连入房间 #${code}：请确认房主仍停留在「联机大厅」且房间码无误`
         );
       }
     }, RELAY_JOIN_TIMEOUT_MS);
   }
 
+  private findHostRelayGuestBySid(sid: string): HostGuestLink | null {
+    for (const g of this.hostGuests.values()) {
+      if (g.transport === 'relay' && g.relaySid === sid) return g;
+    }
+    return null;
+  }
+
+  private refreshHostStatusAfterGuestChange(): void {
+    const count = this.hostGuests.size;
+    if (count === 0) {
+      this.transportMode = 'none';
+      this.rttMs = 0;
+      return;
+    }
+    this.transportMode = this.hasRelayGuest() ? 'relay' : 'p2p';
+    const slotsLabel = Array.from(this.hostGuests.keys()).map((s) => s.toUpperCase()).join(' + ');
+    this.emitStatus('connected', '', `已连接 ${slotsLabel}（当前 ${count + 1}/3 人 · ${this.transportMode === 'relay' ? '云端中继' : 'P2P 直连'}）`);
+  }
+
   private handleRelayEnvelope(env: RelayEnvelope): void {
     if (env._sys === 'RELAY_JOIN' && this.role === 'host') {
-      if (this.status === 'connected') {
-        // Ignore duplicate join pings from same active session; tell other guests room is full
-        if (this.transportMode === 'relay' && env.sid === this.relaySessionId) {
-          this.relay?.publish({ _sys: 'RELAY_ACK', sid: env.sid } satisfies RelayEnvelope);
-        } else {
-          this.relay?.publish({ _sys: 'RELAY_BUSY', sid: env.sid } satisfies RelayEnvelope);
-        }
+      const existing = this.findHostRelayGuestBySid(env.sid);
+      if (existing) {
+        this.relay?.publish({ _sys: 'RELAY_ACK', sid: env.sid, slot: existing.slot } satisfies RelayEnvelope);
         return;
       }
-      // Accept guest over Cloud Relay!
-      if (this.conn) {
-        try {
-          this.conn.close();
-        } catch {
-          // ignore
-        }
-        this.conn = null;
+      const slot = this.pickFreeGuestSlot();
+      if (!slot) {
+        this.relay?.publish({ _sys: 'RELAY_BUSY', sid: env.sid } satisfies RelayEnvelope);
+        return;
       }
-      this.relaySessionId = env.sid;
-      this.transportMode = 'relay';
-      this.lastHeardAt = performance.now();
+      this.hostGuests.set(slot, {
+        slot,
+        transport: 'relay',
+        conn: null,
+        relaySid: env.sid,
+        lastHeardAt: performance.now(),
+        rttMs: 38,
+      });
+      this.relay?.publish({ _sys: 'RELAY_ACK', sid: env.sid, slot } satisfies RelayEnvelope);
       this.rttMs = 38;
-      this.relay?.publish({ _sys: 'RELAY_ACK', sid: env.sid } satisfies RelayEnvelope);
-      this.emitStatus('connected', '', `已通过 ${this.relay?.brokerLabel || '云端中继'} 建立稳定连接`);
+      this.refreshHostStatusAfterGuestChange();
       this.startHeartbeat();
       return;
     }
@@ -842,10 +955,11 @@ export class CoopNetwork {
     if (env._sys === 'RELAY_ACK' && this.role === 'client') {
       if (env.sid !== this.relaySessionId || this.status === 'connected') return;
       this.clearHandShakeTimers();
+      this.localSlot = env.slot ?? 'p2';
       this.transportMode = 'relay';
       this.lastHeardAt = performance.now();
       this.rttMs = 38;
-      this.emitStatus('connected', '', `已通过 ${this.relay?.brokerLabel || '云端中继'} 连入房间 #${this.roomCode}`);
+      this.emitStatus('connected', '', `已作为 ${this.localSlot.toUpperCase()} 通过 ${this.relay?.brokerLabel || '云端中继'} 连入 #${this.roomCode}`);
       this.startHeartbeat();
       return;
     }
@@ -855,34 +969,42 @@ export class CoopNetwork {
       this.clearHandShakeTimers();
       this.relay?.close();
       this.relay = null;
-      this.emitStatus('error', `房间 #${this.roomCode} 已满员（2/2）`);
+      this.emitStatus('error', `房间 #${this.roomCode} 已满员（3/3）`);
       return;
     }
 
-    if (env._sys === 'DATA' && this.transportMode === 'relay' && env.sid === this.relaySessionId) {
-      this.handleIncomingPacket(env.pkt);
+    if (env._sys === 'DATA') {
+      if (this.role === 'host') {
+        const g = this.findHostRelayGuestBySid(env.sid);
+        if (g) {
+          g.lastHeardAt = performance.now();
+          this.handleIncomingPacket(env.pkt, g.slot);
+        }
+      } else if (this.role === 'client' && this.transportMode === 'relay') {
+        if (!env.toSid || env.toSid === '*' || env.toSid === this.relaySessionId) {
+          this.handleIncomingPacket(env.pkt, 'p1');
+        }
+      }
     }
   }
 
-  private bindPeerConnection(conn: DataConnection): void {
-    this.conn = conn;
-    this.lastHeardAt = performance.now();
+  private bindHostPeerConnection(conn: DataConnection, slot: CoopGuestSlot): void {
+    const entry: HostGuestLink = {
+      slot,
+      transport: 'p2p',
+      conn,
+      relaySid: '',
+      lastHeardAt: performance.now(),
+      rttMs: 14,
+    };
 
-    // Monitor underlying WebRTC RTCPeerConnection ICE state for instant NAT failure detection!
     const attachIceMonitor = () => {
       const pc = (conn as unknown as { peerConnection?: RTCPeerConnection }).peerConnection;
       if (!pc) return;
       pc.oniceconnectionstatechange = () => {
-        if (this.conn !== conn || this.manualClosing) return;
-        const ice = pc.iceConnectionState;
-        if (this.role === 'client' && this.status === 'joining') {
-          if (ice === 'checking') {
-            this.emitStatus('joining', '', '步骤 1/2：正在进行 WebRTC NAT 穿透打洞…');
-          } else if (ice === 'failed') {
-            this.fallbackClientToRelay(this.roomCode, 'NAT 打洞失败，已立即切换云端中继通道…');
-          }
-        } else if (this.status === 'connected' && this.transportMode === 'p2p' && ice === 'failed') {
-          this.handleUnexpectedDrop('P2P 网络链路中断');
+        if (this.hostGuests.get(slot)?.conn !== conn || this.manualClosing) return;
+        if (pc.iceConnectionState === 'failed') {
+          this.dropHostGuest(slot, `${slot.toUpperCase()} P2P 链路中断`);
         }
       };
     };
@@ -890,7 +1012,67 @@ export class CoopNetwork {
     window.setTimeout(attachIceMonitor, 120);
 
     conn.on('open', () => {
-      if (this.conn !== conn || this.manualClosing || this.status === 'connected') return;
+      if (this.manualClosing) return;
+      if (this.hostGuests.has(slot) && this.hostGuests.get(slot)?.conn !== conn) {
+        try {
+          conn.close();
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      entry.lastHeardAt = performance.now();
+      this.hostGuests.set(slot, entry);
+      this.rttMs = 14;
+      this.send({ t: 'ASSIGN_SLOT', slot }, slot);
+      this.refreshHostStatusAfterGuestChange();
+      this.startHeartbeat();
+    });
+
+    conn.on('data', (raw: unknown) => {
+      if (this.hostGuests.get(slot)?.conn !== conn || !raw || typeof raw !== 'object') return;
+      entry.lastHeardAt = performance.now();
+      this.handleIncomingPacket(raw as CoopPacket, slot);
+    });
+
+    conn.on('close', () => {
+      if (this.hostGuests.get(slot)?.conn !== conn || this.manualClosing) return;
+      this.dropHostGuest(slot, `${slot.toUpperCase()} 已断开连接`);
+    });
+
+    conn.on('error', (err: Error) => {
+      if (this.hostGuests.get(slot)?.conn !== conn || this.manualClosing) return;
+      if (err?.message && err.message.includes('too big')) return;
+      this.dropHostGuest(slot, `${slot.toUpperCase()} 数据通道中断`);
+    });
+  }
+
+  private bindClientPeerConnection(conn: DataConnection): void {
+    this.clientConn = conn;
+    this.lastHeardAt = performance.now();
+
+    const attachIceMonitor = () => {
+      const pc = (conn as unknown as { peerConnection?: RTCPeerConnection }).peerConnection;
+      if (!pc) return;
+      pc.oniceconnectionstatechange = () => {
+        if (this.clientConn !== conn || this.manualClosing) return;
+        const ice = pc.iceConnectionState;
+        if (this.status === 'joining') {
+          if (ice === 'checking') {
+            this.emitStatus('joining', '', '步骤 1/2：正在进行 WebRTC NAT 穿透打洞…');
+          } else if (ice === 'failed') {
+            this.fallbackClientToRelay(this.roomCode, 'NAT 打洞失败，已立即切换云端中继通道…');
+          }
+        } else if (this.status === 'connected' && this.transportMode === 'p2p' && ice === 'failed') {
+          this.handleClientDrop('P2P 网络链路中断');
+        }
+      };
+    };
+    attachIceMonitor();
+    window.setTimeout(attachIceMonitor, 120);
+
+    conn.on('open', () => {
+      if (this.clientConn !== conn || this.manualClosing || this.status === 'connected') return;
       this.clearHandShakeTimers();
       this.transportMode = 'p2p';
       this.lastHeardAt = performance.now();
@@ -900,45 +1082,57 @@ export class CoopNetwork {
     });
 
     conn.on('data', (raw: unknown) => {
-      if (this.conn !== conn || this.transportMode !== 'p2p' || !raw || typeof raw !== 'object') return;
-      this.handleIncomingPacket(raw as CoopPacket);
+      if (this.clientConn !== conn || this.transportMode !== 'p2p' || !raw || typeof raw !== 'object') return;
+      this.handleIncomingPacket(raw as CoopPacket, 'p1');
     });
 
     conn.on('close', () => {
-      if (this.conn !== conn || this.manualClosing) return;
+      if (this.clientConn !== conn || this.manualClosing) return;
       if (this.status === 'connected' && this.transportMode === 'p2p') {
-        this.handleUnexpectedDrop('队友已断开连接');
-      } else if (this.role === 'client' && this.status === 'joining') {
+        this.handleClientDrop('房主已断开连接');
+      } else if (this.status === 'joining') {
         this.fallbackClientToRelay(this.roomCode, 'P2P 通道被关闭，正在改用云端中继连接…');
       }
     });
 
     conn.on('error', (err: Error) => {
-      if (this.conn !== conn || this.manualClosing) return;
-      if (err?.message && err.message.includes('too big')) {
-        // Ignore single oversized snapshot warning; send() pre-trims SNAP well below 13KB SCTP limit
-        return;
-      }
+      if (this.clientConn !== conn || this.manualClosing) return;
+      if (err?.message && err.message.includes('too big')) return;
       if (this.status === 'connected' && this.transportMode === 'p2p') {
-        this.handleUnexpectedDrop(`数据通道中断: ${err.message || '连接异常'}`);
-      } else if (this.role === 'client' && this.status === 'joining') {
+        this.handleClientDrop(`数据通道中断: ${err.message || '连接异常'}`);
+      } else if (this.status === 'joining') {
         this.fallbackClientToRelay(this.roomCode, 'P2P 握手异常，正在改用云端中继连接…');
       }
     });
   }
 
-  private handleIncomingPacket(pkt: CoopPacket): void {
+  private handleIncomingPacket(pkt: CoopPacket, fromSlot: CoopSlot): void {
     this.lastHeardAt = performance.now();
+    if (pkt.t === 'ASSIGN_SLOT' && this.role === 'client') {
+      this.localSlot = pkt.slot;
+      this.emitStatus('connected', '', `已作为 ${pkt.slot.toUpperCase()} 连入房间 #${this.roomCode}`);
+      this.callbacks.onPacket?.(pkt, fromSlot);
+      return;
+    }
     if (pkt.t === 'PING') {
-      this.send({ t: 'PONG', ts: pkt.ts });
+      this.send({ t: 'PONG', ts: pkt.ts }, this.role === 'host' ? (fromSlot as CoopGuestSlot) : undefined);
       return;
     }
     if (pkt.t === 'PONG') {
       const measured = Math.max(1, Math.round(performance.now() - pkt.ts));
-      this.rttMs = this.rttMs > 0 ? Math.round(this.rttMs * 0.6 + measured * 0.4) : measured;
-      this.callbacks.onRttUpdate?.(this.rttMs);
-      if (this.role === 'host') {
-        this.send({ t: 'RTT_SYNC', rttMs: this.rttMs });
+      if (this.role === 'host' && (fromSlot === 'p2' || fromSlot === 'p3')) {
+        const g = this.hostGuests.get(fromSlot);
+        if (g) {
+          g.rttMs = g.rttMs > 0 ? Math.round(g.rttMs * 0.6 + measured * 0.4) : measured;
+          this.send({ t: 'RTT_SYNC', rttMs: g.rttMs }, fromSlot);
+        }
+        let maxRtt = 0;
+        for (const item of this.hostGuests.values()) maxRtt = Math.max(maxRtt, item.rttMs);
+        this.rttMs = maxRtt || measured;
+        this.callbacks.onRttUpdate?.(this.rttMs);
+      } else {
+        this.rttMs = this.rttMs > 0 ? Math.round(this.rttMs * 0.6 + measured * 0.4) : measured;
+        this.callbacks.onRttUpdate?.(this.rttMs);
       }
       return;
     }
@@ -948,10 +1142,14 @@ export class CoopNetwork {
       return;
     }
     if (pkt.t === 'BYE') {
-      this.handleUnexpectedDrop(pkt.reason || '对方已离开房间');
+      if (this.role === 'host' && (fromSlot === 'p2' || fromSlot === 'p3')) {
+        this.dropHostGuest(fromSlot, pkt.reason || `${fromSlot.toUpperCase()} 已离开房间`);
+      } else {
+        this.handleClientDrop(pkt.reason || '房主已离开房间');
+      }
       return;
     }
-    this.callbacks.onPacket?.(pkt);
+    this.callbacks.onPacket?.(pkt, fromSlot);
   }
 
   private startHeartbeat(): void {
@@ -961,13 +1159,20 @@ export class CoopNetwork {
     }
     this.heartbeatTimer = window.setInterval(() => {
       if (!this.isConnected()) return;
-      const silence = performance.now() - this.lastHeardAt;
-      if (silence > HEARTBEAT_TIMEOUT_MS) {
-        this.handleUnexpectedDrop('连接超时（超过 12 秒未收到队友响应）');
-        return;
-      }
+      const now = performance.now();
       if (this.role === 'host') {
-        this.send({ t: 'PING', ts: performance.now() });
+        for (const g of Array.from(this.hostGuests.values())) {
+          if (now - g.lastHeardAt > HEARTBEAT_TIMEOUT_MS) {
+            this.dropHostGuest(g.slot, `${g.slot.toUpperCase()} 连接超时（12秒无响应）`);
+          }
+        }
+        if (this.hostGuests.size > 0) {
+          this.send({ t: 'PING', ts: now });
+        }
+      } else {
+        if (now - this.lastHeardAt > HEARTBEAT_TIMEOUT_MS) {
+          this.handleClientDrop('连接超时（超过 12 秒未收到房主响应）');
+        }
       }
     }, HEARTBEAT_INTERVAL_MS);
   }
@@ -979,17 +1184,42 @@ export class CoopNetwork {
     }
   }
 
-  private handleUnexpectedDrop(reason: string): void {
+  /** Host drops ONE guest gracefully: if another guest remains, match continues smoothly! */
+  private dropHostGuest(slot: CoopGuestSlot, reason: string): void {
+    const g = this.hostGuests.get(slot);
+    if (!g) return;
+    this.hostGuests.delete(slot);
+    try {
+      g.conn?.close();
+    } catch {
+      // ignore
+    }
+    this.callbacks.onGuestLeft?.(slot, reason);
+    if (this.hostGuests.size > 0) {
+      // Notify remaining guest & keep room/match alive!
+      this.send({ t: 'GUEST_LEFT', slot, reason });
+      this.refreshHostStatusAfterGuestChange();
+      return;
+    }
+    // No guests remaining
+    this.stopHeartbeat();
+    this.transportMode = 'none';
+    this.rttMs = 0;
+    this.emitStatus('disconnected', reason);
+    this.callbacks.onPeerDisconnected?.(reason);
+  }
+
+  private handleClientDrop(reason: string): void {
     if (this.manualClosing || this.status === 'disconnected') return;
     this.clearHandShakeTimers();
     this.stopHeartbeat();
     try {
-      this.conn?.close();
+      this.clientConn?.close();
     } catch {
       // ignore
     }
-    this.conn = null;
-    if (this.transportMode === 'relay' && this.role === 'client') {
+    this.clientConn = null;
+    if (this.transportMode === 'relay') {
       this.relay?.close();
       this.relay = null;
     }
@@ -998,29 +1228,56 @@ export class CoopNetwork {
     this.callbacks.onPeerDisconnected?.(reason);
   }
 
-  public send(pkt: CoopPacket): boolean {
+  private trimSnapForCap(pkt: CoopPacket, cap: number): void {
+    if (pkt.t !== 'SNAP') return;
+    const s = pkt.data;
+    let encodedLen = JSON.stringify(pkt).length;
+    if (encodedLen > cap && s.pickups.length > 8) {
+      s.pickups = s.pickups.slice(0, 8);
+      encodedLen = JSON.stringify(pkt).length;
+    }
+    if (encodedLen > cap && s.projs.length > 12) {
+      s.projs = s.projs.slice(0, 12);
+      encodedLen = JSON.stringify(pkt).length;
+    }
+    while (encodedLen > cap && s.enemies.length > 8) {
+      s.enemies = s.enemies.slice(0, Math.max(8, s.enemies.length - 6));
+      encodedLen = JSON.stringify(pkt).length;
+    }
+  }
+
+  public send(pkt: CoopPacket, targetSlot?: CoopGuestSlot): boolean {
     if (!this.isConnected()) return false;
     try {
-      // Keep SNAP payloads compact (<= 12.6KB P2P / <= 10KB Relay) for smooth zero-jitter streaming
-      if (pkt.t === 'SNAP') {
-        const cap = this.transportMode === 'relay' ? 9800 : 12600;
-        const s = pkt.data;
-        let encodedLen = JSON.stringify(pkt).length;
-        if (encodedLen > cap && s.pickups.length > 8) {
-          s.pickups = s.pickups.slice(0, 8);
-          encodedLen = JSON.stringify(pkt).length;
+      if (this.role === 'host') {
+        const cap = this.hasRelayGuest() ? 9800 : 12600;
+        this.trimSnapForCap(pkt, cap);
+        let sentAny = false;
+        let needRelayBroadcast = false;
+        for (const g of this.hostGuests.values()) {
+          if (targetSlot && g.slot !== targetSlot) continue;
+          if (g.transport === 'p2p' && g.conn && g.conn.open) {
+            g.conn.send(pkt);
+            sentAny = true;
+          } else if (g.transport === 'relay' && this.relay && this.relay.ready) {
+            if (targetSlot) {
+              this.relay.publish({ _sys: 'DATA', sid: 'host', toSid: g.relaySid, pkt } satisfies RelayEnvelope);
+              sentAny = true;
+            } else {
+              needRelayBroadcast = true;
+            }
+          }
         }
-        if (encodedLen > cap && s.projs.length > 12) {
-          s.projs = s.projs.slice(0, 12);
-          encodedLen = JSON.stringify(pkt).length;
+        if (needRelayBroadcast && this.relay && this.relay.ready) {
+          this.relay.publish({ _sys: 'DATA', sid: 'host', toSid: '*', pkt } satisfies RelayEnvelope);
+          sentAny = true;
         }
-        while (encodedLen > cap && s.enemies.length > 8) {
-          s.enemies = s.enemies.slice(0, Math.max(8, s.enemies.length - 6));
-          encodedLen = JSON.stringify(pkt).length;
-        }
+        return sentAny;
       }
-      if (this.transportMode === 'p2p' && this.conn && this.conn.open) {
-        this.conn.send(pkt);
+
+      // Client sends to Host
+      if (this.transportMode === 'p2p' && this.clientConn && this.clientConn.open) {
+        this.clientConn.send(pkt);
         return true;
       }
       if (this.transportMode === 'relay' && this.relay && this.relay.ready) {
@@ -1033,13 +1290,15 @@ export class CoopNetwork {
   }
 
   public isConnected(): boolean {
+    if (this.role === 'host') {
+      return this.hostGuests.size > 0;
+    }
     if (this.status !== 'connected') return false;
-    if (this.transportMode === 'p2p') return Boolean(this.conn && this.conn.open);
+    if (this.transportMode === 'p2p') return Boolean(this.clientConn && this.clientConn.open);
     if (this.transportMode === 'relay') return Boolean(this.relay && this.relay.ready);
     return false;
   }
 
-  /** Complete teardown of PeerJS instance, DataChannel, WSS Relay & all timers. */
   public disconnect(silent = false): void {
     this.manualClosing = true;
     this.clearHandShakeTimers();
@@ -1048,13 +1307,21 @@ export class CoopNetwork {
 
     if (this.isConnected()) {
       try {
-        this.send({ t: 'BYE', reason: '对方主动退出房间' });
+        this.send({ t: 'BYE', reason: this.role === 'host' ? '房主已解散房间' : `${this.localSlot.toUpperCase()} 主动离开房间` });
       } catch {
         // ignore
       }
     }
+    for (const g of this.hostGuests.values()) {
+      try {
+        g.conn?.close();
+      } catch {
+        // ignore
+      }
+    }
+    this.hostGuests.clear();
     try {
-      this.conn?.close();
+      this.clientConn?.close();
     } catch {
       // ignore
     }
@@ -1068,7 +1335,7 @@ export class CoopNetwork {
     } catch {
       // ignore
     }
-    this.conn = null;
+    this.clientConn = null;
     this.peer = null;
     this.relay = null;
     this.relaySessionId = '';
@@ -1077,6 +1344,7 @@ export class CoopNetwork {
     this.peerFailed = false;
     this.relayFailed = false;
     this.role = 'none';
+    this.localSlot = 'p1';
     this.transportMode = 'none';
     this.roomCode = '';
     this.rttMs = 0;

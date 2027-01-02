@@ -23,11 +23,27 @@ import type {
   PickupEntity,
   ProjectileEntity,
   ShockwaveRing,
+  StellarDomainEntity,
 } from '../game/Entities';
-import { WORLD_H, WORLD_W, type CharacterId, type EchoId, type EmoteIndex, type PhoebeStance, type PhrolovaNoteType, type SkinId, type UpgradeMetaphorId, type WeaponId } from '../game/types';
+import {
+  WORLD_H,
+  WORLD_W,
+  type CharacterId,
+  type CoopSlot,
+  type EchoId,
+  type EmoteIndex,
+  type PhoebeStance,
+  type PhrolovaNoteType,
+  type SkinId,
+  type SonataId,
+  type UpgradeMetaphorId,
+  type WeaponId,
+} from '../game/types';
 import { SeededRNG } from '../engine/SeededRNG';
 import type {
   ClientInputPacket,
+  CoopGuestSlot,
+  CoopHeroSnap,
   CoopNetwork,
   CoopPlayerProfile,
   CoopVfxEvent,
@@ -39,12 +55,15 @@ function clamp(v: number, lo: number, hi: number): number {
 }
 
 export interface CoopCombatantState {
-  slot: 'p1' | 'p2';
+  slot: CoopSlot;
   char: CharacterId;
   skinId: SkinId;
   weaponId: WeaponId | null;
   weaponRefine: number;
   mainEchoId: EchoId;
+  titleId?: string | null;
+  activeSonata5?: SonataId | null;
+  resonanceChain: number;
   entity: CharacterEntity;
   hp: number;
   maxHp: number;
@@ -71,6 +90,14 @@ export interface CoopCombatantState {
   tuned: boolean;
   waltzCd: number;
   requiemUsed: boolean;
+  // Zani & Shorekeeper circuits
+  blaze: number;
+  berserkSec: number;
+  guardTimer: number;
+  guardCd: number;
+  skShieldTimer: number;
+  skShieldCd: number;
+  reviveReady: boolean;
   // Shared cooldowns
   attackCd: number;
   combo: number;
@@ -82,15 +109,15 @@ export interface CoopCombatantState {
   grappleCd: number;
   dodgeCounterTimer: number;
   damageDealt: number;
-  // v3.2 Milestone 4: Downed 15s Rescue, Dual Charge, Per-Player Metaphors & DPS Stats
   dualCharge: number;
-  downedTimer: number; // >0 => downed (15s countdown), 0 => alive
-  rescueProgress: number; // 0..1 (2.5s hold F by teammate!)
+  downedTimer: number;
+  rescueProgress: number;
   downedEmoteTick: number;
   metaphors: Map<UpgradeMetaphorId, number>;
   parries: number;
   perfectDodges: number;
   rescues: number;
+  disruptionsSent: number;
   dpsLog: Array<{ t: number; dmg: number }>;
   dps3s: number;
   peakDps: number;
@@ -107,7 +134,23 @@ const EDGE_ACTION_MASK =
   INPUT_BIT.GRAPPLE |
   INPUT_BIT.PARRY |
   INPUT_BIT.ABSORB |
-  INPUT_BIT.DUAL_ULT;
+  INPUT_BIT.DUAL_ULT |
+  INPUT_BIT.DISRUPT_RED |
+  INPUT_BIT.DISRUPT_SMOKE |
+  INPUT_BIT.DISRUPT_CHAOS;
+
+function emptyInput(): ClientInputPacket {
+  return {
+    seq: 0,
+    moveX: 0,
+    moveY: 0,
+    aimAngle: 0,
+    aimWorldX: WORLD_W / 2,
+    aimWorldY: WORLD_H / 2,
+    bits: 0,
+    emote: null,
+  };
+}
 
 export function createCoopCombatant(profile: CoopPlayerProfile, x: number, y: number, maxHp = 160): CoopCombatantState {
   return {
@@ -117,10 +160,15 @@ export function createCoopCombatant(profile: CoopPlayerProfile, x: number, y: nu
     weaponId: profile.weaponId,
     weaponRefine: profile.weaponRefine,
     mainEchoId: profile.mainEchoId,
+    titleId: profile.titleId ?? null,
+    activeSonata5: profile.activeSonata5 ?? null,
+    resonanceChain: profile.resonanceChain ?? 0,
     entity: {
       id: profile.char,
       x,
       y,
+      prevX: x,
+      prevY: y,
       vx: 0,
       vy: 0,
       radius: 22,
@@ -131,6 +179,14 @@ export function createCoopCombatant(profile: CoopPlayerProfile, x: number, y: nu
       invulnTimer: 0,
       hitFlash: 0,
       afterimages: [],
+      airHeight: 0,
+      airVelZ: 0,
+      plunging: false,
+      hitStunTimer: 0,
+      cancelBoostTimer: 0,
+      portalCd: 0,
+      footprintDist: 0,
+      footprintStep: 0,
     },
     hp: maxHp,
     maxHp,
@@ -155,6 +211,13 @@ export function createCoopCombatant(profile: CoopPlayerProfile, x: number, y: nu
     tuned: false,
     waltzCd: 0,
     requiemUsed: false,
+    blaze: 40,
+    berserkSec: 0,
+    guardTimer: 0,
+    guardCd: 0,
+    skShieldTimer: 0,
+    skShieldCd: 0,
+    reviveReady: false,
     attackCd: 0,
     combo: 0,
     skillCd: 0,
@@ -173,6 +236,7 @@ export function createCoopCombatant(profile: CoopPlayerProfile, x: number, y: nu
     parries: 0,
     perfectDodges: 0,
     rescues: 0,
+    disruptionsSent: 0,
     dpsLog: [],
     dps3s: 0,
     peakDps: 0,
@@ -180,29 +244,29 @@ export function createCoopCombatant(profile: CoopPlayerProfile, x: number, y: nu
 }
 
 /**
- * 25Hz Host-Authoritative World Sync + 30Hz Client Input + 60fps Smooth Interpolation.
- * Zero particle coordinates are ever sent over the wire — all VFX replay locally via
- * compact `CoopVfxEvent` packets with `teammateVfxOpacity` scaling.
+ * 3P Star-Topology Host-Authoritative World Sync (25Hz P2P / 16Hz Relay) + 30Hz Client Input
+ * + 60fps Smooth Multi-Teammate Interpolation. Zero particle coordinates sent over the wire.
  */
 export class CoopSyncManager {
+  public readonly maxCoopSlots = 3;
   private snapSeq = 0;
   private inputSeq = 0;
   private hostBroadcastTimer = 0;
   private clientInputTimer = 0;
 
-  // Host-side latched P2 input from guest
-  public latestP2Input: ClientInputPacket = {
-    seq: 0,
-    moveX: 0,
-    moveY: 0,
-    aimAngle: 0,
-    aimWorldX: WORLD_W / 2,
-    aimWorldY: WORLD_H / 2,
-    bits: 0,
-    emote: null,
-  };
-  private latchedP2EdgeBits = 0;
-  private latchedP2Emote: EmoteIndex | null = null;
+  // Independent per-guest latched inputs (P2 & P3)
+  private readonly guestLatest = new Map<CoopGuestSlot, ClientInputPacket>([
+    ['p2', emptyInput()],
+    ['p3', emptyInput()],
+  ]);
+  private readonly guestEdgeBits = new Map<CoopGuestSlot, number>([
+    ['p2', 0],
+    ['p3', 0],
+  ]);
+  private readonly guestEmotes = new Map<CoopGuestSlot, EmoteIndex | null>([
+    ['p2', null],
+    ['p3', null],
+  ]);
 
   // Client-side latest snapshot & smooth 60fps interpolated entities
   public latestSnap: CoopWorldSnapshot | null = null;
@@ -214,6 +278,7 @@ export class CoopSyncManager {
   public clientDrops: FloatingEchoDrop[] = [];
   public clientPickups: PickupEntity[] = [];
   public clientHecate: HecatePhantomEntity | null = null;
+  public clientStellarDomain: StellarDomainEntity | null = null;
   public clientLasers: LaserBeam[] = [];
   private dummyRng = new SeededRNG('COOPCLIENT');
 
@@ -222,18 +287,12 @@ export class CoopSyncManager {
     this.inputSeq = 0;
     this.hostBroadcastTimer = 0;
     this.clientInputTimer = 0;
-    this.latchedP2EdgeBits = 0;
-    this.latchedP2Emote = null;
-    this.latestP2Input = {
-      seq: 0,
-      moveX: 0,
-      moveY: 0,
-      aimAngle: 0,
-      aimWorldX: WORLD_W / 2,
-      aimWorldY: WORLD_H / 2,
-      bits: 0,
-      emote: null,
-    };
+    this.guestLatest.set('p2', emptyInput());
+    this.guestLatest.set('p3', emptyInput());
+    this.guestEdgeBits.set('p2', 0);
+    this.guestEdgeBits.set('p3', 0);
+    this.guestEmotes.set('p2', null);
+    this.guestEmotes.set('p3', null);
     this.latestSnap = null;
     this.clientEnemies.clear();
     this.clientProjs.clear();
@@ -243,18 +302,21 @@ export class CoopSyncManager {
     this.clientDrops = [];
     this.clientPickups = [];
     this.clientHecate = null;
+    this.clientStellarDomain = null;
     this.clientLasers = [];
   }
 
-  /** Host receives guest input packet and latches rising-edge action bits so none drop. */
-  public receiveClientInput(pkt: ClientInputPacket): void {
-    this.latchedP2EdgeBits |= pkt.bits & EDGE_ACTION_MASK;
-    if (pkt.emote !== null) this.latchedP2Emote = pkt.emote;
-    this.latestP2Input = pkt;
+  public receiveGuestInput(slot: CoopGuestSlot, pkt: ClientInputPacket): void {
+    this.guestEdgeBits.set(slot, (this.guestEdgeBits.get(slot) ?? 0) | (pkt.bits & EDGE_ACTION_MASK));
+    if (pkt.emote !== null) this.guestEmotes.set(slot, pkt.emote);
+    this.guestLatest.set(slot, pkt);
   }
 
-  /** Host consumes P2 input once per 60Hz simulation step. */
-  public consumeHostP2Input(): {
+  public receiveClientInput(pkt: ClientInputPacket, slot: CoopGuestSlot = 'p2'): void {
+    this.receiveGuestInput(slot, pkt);
+  }
+
+  public consumeHostGuestInput(slot: CoopGuestSlot): {
     moveX: number;
     moveY: number;
     aimAngle: number;
@@ -264,23 +326,27 @@ export class CoopSyncManager {
     edgeBits: number;
     emote: EmoteIndex | null;
   } {
-    const edge = this.latchedP2EdgeBits;
-    const emote = this.latchedP2Emote;
-    this.latchedP2EdgeBits = 0;
-    this.latchedP2Emote = null;
+    const latest = this.guestLatest.get(slot) ?? emptyInput();
+    const edge = this.guestEdgeBits.get(slot) ?? 0;
+    const emote = this.guestEmotes.get(slot) ?? null;
+    this.guestEdgeBits.set(slot, 0);
+    this.guestEmotes.set(slot, null);
     return {
-      moveX: this.latestP2Input.moveX,
-      moveY: this.latestP2Input.moveY,
-      aimAngle: this.latestP2Input.aimAngle,
-      aimWorldX: this.latestP2Input.aimWorldX,
-      aimWorldY: this.latestP2Input.aimWorldY,
-      continuousBits: this.latestP2Input.bits & (INPUT_BIT.ATTACK | INPUT_BIT.GLIDE | INPUT_BIT.RESCUE_HOLD),
+      moveX: latest.moveX,
+      moveY: latest.moveY,
+      aimAngle: latest.aimAngle,
+      aimWorldX: latest.aimWorldX,
+      aimWorldY: latest.aimWorldY,
+      continuousBits: latest.bits & (INPUT_BIT.ATTACK | INPUT_BIT.GLIDE | INPUT_BIT.RESCUE_HOLD | INPUT_BIT.TACTICAL_HOLD),
       edgeBits: edge,
       emote,
     };
   }
 
-  /** Guest sends input at 30Hz, or immediately whenever a skill/dodge/parry bit fires! */
+  public consumeHostP2Input() {
+    return this.consumeHostGuestInput('p2');
+  }
+
   public tickClientSendInput(
     dt: number,
     net: CoopNetwork,
@@ -313,7 +379,6 @@ export class CoopSyncManager {
     });
   }
 
-  /** Host broadcasts compact world snapshot at 25Hz (P2P) or 16Hz (Cloud Relay). */
   public shouldBroadcastSnapshot(dt: number, isRelay = false): boolean {
     this.hostBroadcastTimer += dt;
     const interval = isRelay ? 0.062 : 0.04;
@@ -329,106 +394,93 @@ export class CoopSyncManager {
     return this.snapSeq;
   }
 
-  /** Client ingests 25Hz authoritative snapshot and updates target buffers. */
+  private applyHeroSnap(state: CoopCombatantState, hs: CoopHeroSnap, isLocal: boolean, actionSprites: ActionSpriteManager): void {
+    void actionSprites.preloadSkin(hs.skinId);
+    state.char = hs.char;
+    state.skinId = hs.skinId;
+    state.weaponId = hs.weaponId;
+    state.hp = hs.hp;
+    state.maxHp = hs.maxHp;
+    state.pose = hs.pose;
+    if (!isLocal) {
+      state.facingLeft = hs.facingLeft;
+      state.aimAngle = hs.aimAngle;
+      state.weaponSwing = hs.weaponSwing;
+    } else {
+      state.weaponSwing = Math.max(state.weaponSwing, hs.weaponSwing);
+    }
+    state.stance = hs.stance;
+    state.prayer = hs.prayer;
+    state.fervor = hs.fervor;
+    state.mirrorCombo = hs.mirrorCombo;
+    state.notes = hs.notes;
+    state.aftersound = hs.aftersound;
+    state.reincarnation = hs.reincarnation;
+    state.tuned = hs.tuned;
+    state.requiemUsed = !hs.requiemReady;
+    state.gliding = hs.gliding;
+    state.stamina = hs.stamina;
+    state.shieldTimer = hs.shieldActive ? 1 : 0;
+    state.entity.invulnTimer = hs.invuln;
+    state.skillCd = hs.skillCd;
+    state.libCd = hs.libCd;
+    if (state.char === 'phoebe') state.shieldCd = hs.tacticalCd;
+    else if (state.char === 'zani') state.guardCd = hs.tacticalCd;
+    else if (state.char === 'shorekeeper') state.skShieldCd = hs.tacticalCd;
+    else state.waltzCd = hs.tacticalCd;
+    state.blaze = hs.zaniBlaze ?? state.blaze;
+    state.berserkSec = hs.zaniBerserk ?? 0;
+    state.reviveReady = Boolean(hs.skReviveReady);
+    if (hs.activeSonata5 !== undefined) state.activeSonata5 = hs.activeSonata5;
+    if (hs.titleId !== undefined) state.titleId = hs.titleId;
+    if (hs.resonanceChain !== undefined) state.resonanceChain = hs.resonanceChain;
+    if (state.char === 'zani') state.guardTimer = hs.shieldActive ? 1 : 0;
+    if (state.char === 'shorekeeper') state.skShieldTimer = hs.shieldActive ? 1 : 0;
+    state.echoCd = hs.echoCd;
+    state.echoMaxCd = hs.echoMaxCd;
+    state.mainEchoId = hs.mainEchoId;
+    state.entity.dodgeCooldown = hs.dodgeCd;
+    state.grappleCd = hs.grappleCd;
+    state.dualCharge = hs.dualCharge;
+    state.downedTimer = hs.downedSec;
+    state.rescueProgress = hs.rescueProg;
+    state.entity.airHeight = hs.airH ?? 0;
+    state.entity.hitStunTimer = hs.hitStun ?? 0;
+    state.parries = hs.parries;
+    state.perfectDodges = hs.dodges;
+    state.rescues = hs.rescues;
+    state.damageDealt = hs.dmg;
+    state.dps3s = hs.dps3s;
+    state.peakDps = hs.peakDps;
+
+    const err = Math.hypot(hs.x - state.entity.x, hs.y - state.entity.y);
+    if (isLocal) {
+      if (err > 210) {
+        state.entity.x = hs.x;
+        state.entity.y = hs.y;
+      } else if (err > 4) {
+        state.entity.x += (hs.x - state.entity.x) * 0.25;
+        state.entity.y += (hs.y - state.entity.y) * 0.25;
+      }
+    } else if (err > 280) {
+      state.entity.x = hs.x;
+      state.entity.y = hs.y;
+    }
+  }
+
   public receiveWorldSnapshot(
     snap: CoopWorldSnapshot,
-    p1State: CoopCombatantState,
-    p2State: CoopCombatantState,
+    states: Partial<Record<CoopSlot, CoopCombatantState>>,
+    localSlot: CoopSlot,
     actionSprites: ActionSpriteManager
   ): void {
     if (this.latestSnap && snap.seq < this.latestSnap.seq) return;
     this.latestSnap = snap;
 
-    // Preload remote skins & active bosses lazily (zero-flashback!)
-    void actionSprites.preloadSkin(snap.p1.skinId);
-    void actionSprites.preloadSkin(snap.p2.skinId);
+    if (states.p1) this.applyHeroSnap(states.p1, snap.p1, localSlot === 'p1', actionSprites);
+    if (states.p2 && snap.p2) this.applyHeroSnap(states.p2, snap.p2, localSlot === 'p2', actionSprites);
+    if (states.p3 && snap.p3) this.applyHeroSnap(states.p3, snap.p3, localSlot === 'p3', actionSprites);
 
-    // Sync P1 (remote Host) non-positional combat metadata immediately; position lerps in 60fps!
-    p1State.char = snap.p1.char;
-    p1State.skinId = snap.p1.skinId;
-    p1State.weaponId = snap.p1.weaponId;
-    p1State.hp = snap.p1.hp;
-    p1State.maxHp = snap.p1.maxHp;
-    p1State.pose = snap.p1.pose;
-    p1State.facingLeft = snap.p1.facingLeft;
-    p1State.weaponSwing = snap.p1.weaponSwing;
-    p1State.aimAngle = snap.p1.aimAngle;
-    p1State.stance = snap.p1.stance;
-    p1State.prayer = snap.p1.prayer;
-    p1State.fervor = snap.p1.fervor;
-    p1State.notes = snap.p1.notes;
-    p1State.aftersound = snap.p1.aftersound;
-    p1State.reincarnation = snap.p1.reincarnation;
-    p1State.tuned = snap.p1.tuned;
-    p1State.gliding = snap.p1.gliding;
-    p1State.stamina = snap.p1.stamina;
-    p1State.shieldTimer = snap.p1.shieldActive ? 1 : 0;
-    p1State.entity.invulnTimer = snap.p1.invuln;
-    p1State.dualCharge = snap.p1.dualCharge;
-    p1State.downedTimer = snap.p1.downedSec;
-    p1State.rescueProgress = snap.p1.rescueProg;
-    p1State.parries = snap.p1.parries;
-    p1State.perfectDodges = snap.p1.dodges;
-    p1State.rescues = snap.p1.rescues;
-    p1State.damageDealt = snap.p1.dmg;
-    p1State.dps3s = snap.p1.dps3s;
-    p1State.peakDps = snap.p1.peakDps;
-    if (Math.hypot(snap.p1.x - p1State.entity.x, snap.p1.y - p1State.entity.y) > 280) {
-      p1State.entity.x = snap.p1.x;
-      p1State.entity.y = snap.p1.y;
-    }
-
-    // Reconcile P2 (local Guest): sync cooldowns/circuit from Host, gentle positional correction!
-    p2State.char = snap.p2.char;
-    p2State.skinId = snap.p2.skinId;
-    p2State.weaponId = snap.p2.weaponId;
-    p2State.hp = snap.p2.hp;
-    p2State.maxHp = snap.p2.maxHp;
-    p2State.pose = snap.p2.pose;
-    p2State.weaponSwing = Math.max(p2State.weaponSwing, snap.p2.weaponSwing);
-    p2State.stance = snap.p2.stance;
-    p2State.prayer = snap.p2.prayer;
-    p2State.fervor = snap.p2.fervor;
-    p2State.mirrorCombo = snap.p2.mirrorCombo;
-    p2State.notes = snap.p2.notes;
-    p2State.aftersound = snap.p2.aftersound;
-    p2State.reincarnation = snap.p2.reincarnation;
-    p2State.tuned = snap.p2.tuned;
-    p2State.requiemUsed = !snap.p2.requiemReady;
-    p2State.gliding = snap.p2.gliding;
-    p2State.stamina = snap.p2.stamina;
-    p2State.shieldTimer = snap.p2.shieldActive ? 1 : 0;
-    p2State.entity.invulnTimer = snap.p2.invuln;
-    p2State.skillCd = snap.p2.skillCd;
-    p2State.libCd = snap.p2.libCd;
-    if (p2State.char === 'phoebe') p2State.shieldCd = snap.p2.tacticalCd;
-    else p2State.waltzCd = snap.p2.tacticalCd;
-    p2State.echoCd = snap.p2.echoCd;
-    p2State.echoMaxCd = snap.p2.echoMaxCd;
-    p2State.mainEchoId = snap.p2.mainEchoId;
-    p2State.entity.dodgeCooldown = snap.p2.dodgeCd;
-    p2State.grappleCd = snap.p2.grappleCd;
-    p2State.dualCharge = snap.p2.dualCharge;
-    p2State.downedTimer = snap.p2.downedSec;
-    p2State.rescueProgress = snap.p2.rescueProg;
-    p2State.parries = snap.p2.parries;
-    p2State.perfectDodges = snap.p2.dodges;
-    p2State.rescues = snap.p2.rescues;
-    p2State.damageDealt = snap.p2.dmg;
-    p2State.dps3s = snap.p2.dps3s;
-    p2State.peakDps = snap.p2.peakDps;
-
-    const p2Err = Math.hypot(snap.p2.x - p2State.entity.x, snap.p2.y - p2State.entity.y);
-    if (p2Err > 210) {
-      // Instant snap on grapple / mirror blink!
-      p2State.entity.x = snap.p2.x;
-      p2State.entity.y = snap.p2.y;
-    } else if (p2Err > 4) {
-      p2State.entity.x += (snap.p2.x - p2State.entity.x) * 0.25;
-      p2State.entity.y += (snap.p2.y - p2State.entity.y) * 0.25;
-    }
-
-    // Reconcile enemies map (keep existing entries so x/y interpolate smoothly at 60fps!)
     const seenIds = new Set<number>();
     for (const es of snap.enemies) {
       seenIds.add(es.id);
@@ -481,6 +533,9 @@ export class CoopSyncManager {
           laserActive: es.laser,
           phase: es.phase,
           wobblePhase: (es.id % 17) * 0.37,
+          loreleiNightMode: es.loreleiNight,
+          loreleiShieldHp: es.loreleiShield,
+          arenaZone: es.arenaZone,
         });
       } else {
         if (es.hp < cur.hp) cur.hitFlash = 0.1;
@@ -502,18 +557,27 @@ export class CoopSyncManager {
         cur.laserAngle = es.laserAng;
         cur.phase = es.phase;
         cur.aiState = es.aiState;
+        cur.loreleiNightMode = es.loreleiNight;
+        cur.loreleiShieldHp = es.loreleiShield;
+        cur.arenaZone = es.arenaZone;
       }
     }
     for (const id of Array.from(this.clientEnemies.keys())) {
       if (!seenIds.has(id)) this.clientEnemies.delete(id);
     }
 
-    // Reconcile projectiles
     const seenProj = new Set<number>();
     for (const ps of snap.projs) {
       seenProj.add(ps.id);
       const curP = this.clientProjs.get(ps.id);
-      const mappedOwner = ps.actor === 'enemy' ? 'enemy' : ps.actor === 'p1' ? snap.p1.char : snap.p2.char;
+      const mappedOwner =
+        ps.actor === 'enemy'
+          ? 'enemy'
+          : ps.actor === 'p1'
+            ? snap.p1.char
+            : ps.actor === 'p2'
+              ? (snap.p2?.char ?? 'phrolova')
+              : (snap.p3?.char ?? 'zani');
       if (!curP) {
         this.clientProjs.set(ps.id, {
           id: ps.id,
@@ -538,7 +602,7 @@ export class CoopSyncManager {
           hitIds: new Set(),
           parryable: ps.parryable,
           coopActor: ps.actor,
-        } as ProjectileEntity & { coopActor?: 'p1' | 'p2' | 'enemy' });
+        });
       } else {
         curP.x += (ps.x - curP.x) * 0.55;
         curP.y += (ps.y - curP.y) * 0.55;
@@ -589,6 +653,7 @@ export class CoopSyncManager {
       life: 20,
       pickedByP1: d.p1 === 1,
       pickedByP2: d.p2 === 1,
+      pickedByP3: d.p3 === 1,
     }));
     this.clientPickups = snap.pickups.map((pk) => ({
       id: pk.id,
@@ -603,7 +668,19 @@ export class CoopSyncManager {
       life: 10,
       pickedByP1: pk.p1 === 1,
       pickedByP2: pk.p2 === 1,
+      pickedByP3: pk.p3 === 1,
     }));
+    this.clientStellarDomain = snap.stellarDomain
+      ? {
+          x: snap.stellarDomain.x,
+          y: snap.stellarDomain.y,
+          radius: snap.stellarDomain.r,
+          stage: snap.stellarDomain.stage,
+          life: snap.stellarDomain.life,
+          maxLife: 18,
+          tickCd: 1,
+        }
+      : null;
     this.clientHecate = snap.hecate
       ? {
           x: snap.hecate.x,
@@ -630,40 +707,47 @@ export class CoopSyncManager {
     }));
   }
 
-  /** 60fps Client smooth interpolation + local P2 movement prediction. */
   public stepClientInterpolation(
     dt: number,
-    p1State: CoopCombatantState,
-    p2State: CoopCombatantState,
+    states: Partial<Record<CoopSlot, CoopCombatantState>>,
+    localSlot: CoopSlot,
     localMoveX: number,
     localMoveY: number,
     localAimAngle: number,
-    beatPhase: number
+    beatPhase: number,
+    pvpveArenaOffsetX = 0
   ): void {
     const snap = this.latestSnap;
     const halfW = snap?.arenaHalfW ?? 1290;
     const halfH = snap?.arenaHalfH ?? 1290;
+    const centerX = WORLD_W / 2 + pvpveArenaOffsetX;
 
-    // 1. Local P2 instant 60fps prediction (crawl slowly at 28% speed when downed!)
-    const spd = 278 * (p2State.downedTimer > 0 ? 0.28 : p2State.gliding ? 1.55 : 1);
-    p2State.entity.vx += (localMoveX * spd - p2State.entity.vx) * Math.min(1, dt * 14);
-    p2State.entity.vy += (localMoveY * spd - p2State.entity.vy) * Math.min(1, dt * 14);
-    p2State.entity.x = clamp(p2State.entity.x + p2State.entity.vx * dt, WORLD_W / 2 - halfW, WORLD_W / 2 + halfW);
-    p2State.entity.y = clamp(p2State.entity.y + p2State.entity.vy * dt, WORLD_H / 2 - halfH, WORLD_H / 2 + halfH);
-    p2State.aimAngle = localAimAngle;
-    if (Math.abs(p2State.entity.vx) > 18) p2State.facingLeft = p2State.entity.vx < 0;
-    else p2State.facingLeft = Math.cos(localAimAngle) < 0;
-    if (p2State.weaponSwing > 0) p2State.weaponSwing = Math.max(0, p2State.weaponSwing - dt * 3.8);
+    const localState = states[localSlot];
+    if (localState) {
+      const spd = 278 * (localState.downedTimer > 0 ? 0.28 : localState.gliding ? 1.55 : 1);
+      localState.entity.vx += (localMoveX * spd - localState.entity.vx) * Math.min(1, dt * 14);
+      localState.entity.vy += (localMoveY * spd - localState.entity.vy) * Math.min(1, dt * 14);
+      localState.entity.x = clamp(localState.entity.x + localState.entity.vx * dt, centerX - halfW, centerX + halfW);
+      localState.entity.y = clamp(localState.entity.y + localState.entity.vy * dt, WORLD_H / 2 - halfH, WORLD_H / 2 + halfH);
+      localState.aimAngle = localAimAngle;
+      if (Math.abs(localState.entity.vx) > 18) localState.facingLeft = localState.entity.vx < 0;
+      else localState.facingLeft = Math.cos(localAimAngle) < 0;
+      if (localState.weaponSwing > 0) localState.weaponSwing = Math.max(0, localState.weaponSwing - dt * 3.8);
+    }
 
-    // 2. Smooth 60fps lerp of remote P1 toward latest snapshot target
     if (snap) {
       const k = Math.min(1, dt * 16);
-      p1State.entity.x += (snap.p1.x - p1State.entity.x) * k + snap.p1.vx * dt * 0.2;
-      p1State.entity.y += (snap.p1.y - p1State.entity.y) * k + snap.p1.vy * dt * 0.2;
-      p1State.entity.vx = snap.p1.vx;
-      p1State.entity.vy = snap.p1.vy;
+      const lerpRemote = (st: CoopCombatantState | undefined, hs: CoopHeroSnap | undefined) => {
+        if (!st || !hs || st.slot === localSlot) return;
+        st.entity.x += (hs.x - st.entity.x) * k + hs.vx * dt * 0.2;
+        st.entity.y += (hs.y - st.entity.y) * k + hs.vy * dt * 0.2;
+        st.entity.vx = hs.vx;
+        st.entity.vy = hs.vy;
+      };
+      lerpRemote(states.p1, snap.p1);
+      lerpRemote(states.p2, snap.p2);
+      lerpRemote(states.p3, snap.p3);
 
-      // 3. Smooth 60fps lerp of all enemies toward snapshot targets
       const ek = Math.min(1, dt * 15);
       for (const es of snap.enemies) {
         const cur = this.clientEnemies.get(es.id);
@@ -680,17 +764,16 @@ export class CoopSyncManager {
       }
     }
 
-    // 4. Advance projectiles smoothly at 60fps between 25Hz snapshots
     for (const p of this.clientProjs.values()) {
       p.x += p.vx * dt;
       p.y += p.vy * dt;
     }
 
-    p1State.lastAnim = p1State.anim.update(dt, p1State.entity.vx, p1State.entity.vy, beatPhase);
-    p2State.lastAnim = p2State.anim.update(dt, p2State.entity.vx, p2State.entity.vy, beatPhase);
+    for (const st of Object.values(states)) {
+      if (st) st.lastAnim = st.anim.update(dt, st.entity.vx, st.entity.vy, beatPhase);
+    }
   }
 
-  /** Replay lightweight VFX event locally (used on Client; respects teammateVfxOpacity!). */
   public replayVfxEvent(
     ev: CoopVfxEvent,
     isTeammate: boolean,
@@ -702,7 +785,7 @@ export class CoopSyncManager {
     shockwaves: ShockwaveRing[],
     screenShakeEnabled: boolean,
     showDamageNumbers: boolean,
-    onEmote?: (slot: 'p1' | 'p2', idx: EmoteIndex) => void,
+    onEmote?: (slot: CoopSlot, idx: EmoteIndex) => void,
     onJudgment?: (text: string, color: string) => void
   ): void {
     const scale = isTeammate ? clamp(teammateOpacity, 0.2, 1) : 1;
@@ -798,9 +881,42 @@ export class CoopSyncManager {
         }
         break;
       case 'emote':
-        if (ev.emote !== undefined) {
-          onEmote?.(ev.actor === 'p2' ? 'p2' : 'p1', ev.emote);
+        if (ev.emote !== undefined && (ev.actor === 'p1' || ev.actor === 'p2' || ev.actor === 'p3')) {
+          onEmote?.(ev.actor, ev.emote);
         }
+        break;
+      case 'firework_boom':
+        audio.playStaggerBreak();
+        if (screenShakeEnabled) camera.addShake(14);
+        vfx.addGroundDecal('boss_crater', ev.x, ev.y, 130, '#f59e0b', 4.0);
+        shockwaves.push({ x: ev.x, y: ev.y, radius: 18, maxRadius: ev.radius ?? 260, life: 0.45, maxLife: 0.45, color: '#fde047', lineWidth: 12 });
+        particles.burst(ev.x, ev.y, Math.round(24 * scale), { colors: ['#fde047', '#fb7185', '#38bdf8', '#c084fc'], shape: 'star', speedMax: 340 });
+        break;
+      case 'ice_shatter':
+        audio.playMirrorRing();
+        if (screenShakeEnabled) camera.addShake(11);
+        vfx.addGroundDecal('glass_crack', ev.x, ev.y, 145, '#38bdf8', 4.5);
+        shockwaves.push({ x: ev.x, y: ev.y, radius: 18, maxRadius: ev.radius ?? 270, life: 0.48, maxLife: 0.48, color: '#38bdf8', lineWidth: 11 });
+        particles.burst(ev.x, ev.y, Math.round(22 * scale), { colors: ['#e0f2fe', '#38bdf8', '#ffffff'], shape: 'spark', speedMax: 310 });
+        break;
+      case 'portal_warp':
+        audio.playDash();
+        shockwaves.push({ x: ev.x, y: ev.y, radius: 12, maxRadius: 110, life: 0.34, maxLife: 0.34, color: ev.color ?? '#38bdf8', lineWidth: 8 });
+        particles.burst(ev.x, ev.y, Math.round(14 * scale), { colors: [ev.color ?? '#38bdf8', '#ffffff', '#c084fc'], shape: 'star', speedMax: 240 });
+        break;
+      case 'plunge_slam':
+        audio.playStaggerBreak();
+        if (screenShakeEnabled) camera.addShake(14);
+        vfx.addGroundDecal('boss_crater', ev.x, ev.y, 140, ev.color ?? '#fde047', 4.2);
+        shockwaves.push({ x: ev.x, y: ev.y, radius: 20, maxRadius: ev.radius ?? 230, life: 0.42, maxLife: 0.42, color: ev.color ?? '#fde047', lineWidth: 12 });
+        particles.burst(ev.x, ev.y, Math.round(20 * scale), { colors: [ev.color ?? '#fde047', '#ffffff', '#38bdf8'], shape: 'star', speedMax: 310 });
+        break;
+      case 'domain_dim':
+        vfx.triggerDomainDim(ev.color ?? '24, 12, 48', 2.2, 0.55);
+        break;
+      case 'quickswap_ghost':
+        shockwaves.push({ x: ev.x, y: ev.y, radius: 14, maxRadius: 140, life: 0.35, maxLife: 0.35, color: ev.color ?? '#fde047', lineWidth: 8 });
+        particles.burst(ev.x, ev.y, Math.round(14 * scale), { colors: [ev.color ?? '#fde047', '#ffffff'], shape: 'spark', speedMax: 220 });
         break;
       case 'judgment':
         if (!isTeammate && ev.text) {

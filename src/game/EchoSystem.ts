@@ -1,5 +1,14 @@
 import type { SeededRNG } from '../engine/SeededRNG';
 import {
+  ALL_SONATA_IDS,
+  SONATA_CATALOG,
+  computeSonataSetSummaries,
+  getActiveFivePieceSonata,
+  migrateEchoListSonatas,
+  normalizeSonataId,
+  smartAutoEquipSonata,
+} from '../systems/EchoSonata';
+import {
   MAX_ECHO_COST,
   MAX_ECHO_SLOTS,
   type EchoCost,
@@ -12,6 +21,15 @@ import {
   type SonataBonusSummary,
   type SonataId,
 } from './types';
+
+export {
+  ALL_SONATA_IDS,
+  SONATA_CATALOG,
+  getActiveFivePieceSonata,
+  migrateEchoListSonatas,
+  normalizeSonataId,
+  smartAutoEquipSonata,
+};
 
 export interface EchoDef {
   id: EchoId;
@@ -34,7 +52,7 @@ export const ECHO_DEFS: Record<EchoId, EchoDef> = {
     qSkillName: '冰泡连吐',
     qSkillDesc: '喷射 5 枚追踪冰泡，造成伤害并减速敌人 3 秒',
     cooldown: 6.5,
-    defaultSonatas: ['moonlit_clouds', 'eternal_radiance'],
+    defaultSonatas: ['freezing_frost', 'moonlit_clouds', 'celestial_light'],
     accent: '#38bdf8',
   },
   chest_mimic: {
@@ -45,7 +63,7 @@ export const ECHO_DEFS: Record<EchoId, EchoDef> = {
     qSkillName: '贪吃猛咬',
     qSkillDesc: '召唤宝箱啃咬周围敌群，额外爆出演出票与回血零食',
     cooldown: 8.5,
-    defaultSonatas: ['moonlit_clouds', 'midnight_veil'],
+    defaultSonatas: ['moonlit_clouds', 'sun_sinking_eclipse', 'celestial_light'],
     accent: '#f59e0b',
   },
   prism: {
@@ -56,7 +74,7 @@ export const ECHO_DEFS: Record<EchoId, EchoDef> = {
     qSkillName: '晶体折光盾',
     qSkillDesc: '展开折射护盾持续 4 秒，反弹碰到的敌方弹幕！',
     cooldown: 9.0,
-    defaultSonatas: ['eternal_radiance', 'midnight_veil'],
+    defaultSonatas: ['celestial_light', 'sun_sinking_eclipse', 'freezing_frost'],
     accent: '#c084fc',
   },
   hoartoise: {
@@ -67,7 +85,7 @@ export const ECHO_DEFS: Record<EchoId, EchoDef> = {
     qSkillName: '玄冰护甲',
     qSkillDesc: '获得 50% 减伤冰甲持续 4 秒并震飞周围敌人',
     cooldown: 9.5,
-    defaultSonatas: ['moonlit_clouds', 'eternal_radiance'],
+    defaultSonatas: ['freezing_frost', 'moonlit_clouds', 'celestial_light'],
     accent: '#7dd3fc',
   },
   cuddle_wuddle: {
@@ -78,7 +96,7 @@ export const ECHO_DEFS: Record<EchoId, EchoDef> = {
     qSkillName: '布偶泰山压顶',
     qSkillDesc: '召唤巨布偶狠狠砸地，超大范围击飞并高额削减共振度白条',
     cooldown: 9.0,
-    defaultSonatas: ['midnight_veil', 'moonlit_clouds'],
+    defaultSonatas: ['sun_sinking_eclipse', 'freezing_frost', 'moonlit_clouds'],
     accent: '#f472b6',
   },
   diurnus_knight: {
@@ -89,7 +107,7 @@ export const ECHO_DEFS: Record<EchoId, EchoDef> = {
     qSkillName: '炽金圣剑三连斩',
     qSkillDesc: '朝前方斩出三道炽金剑气波，附带衍射光噪与破韧',
     cooldown: 8.0,
-    defaultSonatas: ['eternal_radiance', 'moonlit_clouds'],
+    defaultSonatas: ['celestial_light', 'moonlit_clouds'],
     accent: '#fbbf24',
   },
   sentry_construct: {
@@ -100,7 +118,7 @@ export const ECHO_DEFS: Record<EchoId, EchoDef> = {
     qSkillName: '极冰天降轰炸',
     qSkillDesc: '幻形高空俯冲轰炸，冻结大范围敌人 3 秒并重创白条',
     cooldown: 11.0,
-    defaultSonatas: ['eternal_radiance', 'moonlit_clouds'],
+    defaultSonatas: ['freezing_frost', 'celestial_light', 'moonlit_clouds'],
     accent: '#60a5fa',
   },
   dragon_of_dirge: {
@@ -111,7 +129,7 @@ export const ECHO_DEFS: Record<EchoId, EchoDef> = {
     qSkillName: '悲恸领域',
     qSkillDesc: '在目标点张开 6 秒悲恸火环，持续灼烧并降低敌人抗性',
     cooldown: 12.0,
-    defaultSonatas: ['midnight_veil', 'moonlit_clouds'],
+    defaultSonatas: ['sun_sinking_eclipse', 'moonlit_clouds'],
     accent: '#ea580c',
   },
   nightmare_hecate: {
@@ -122,29 +140,68 @@ export const ECHO_DEFS: Record<EchoId, EchoDef> = {
     qSkillName: '彼岸旋鞭终响',
     qSkillDesc: '旋转甩鞭引爆三段彼岸花冲击波（触发弗洛洛赫卡忒强力连携！）',
     cooldown: 10.5,
-    defaultSonatas: ['midnight_veil', 'eternal_radiance'],
+    defaultSonatas: ['sun_sinking_eclipse', 'celestial_light'],
     accent: '#e11d48',
+  },
+  lorelei: {
+    id: 'lorelei',
+    name: '洛蕾莱',
+    tier: '周本级',
+    cost: 4,
+    qSkillName: '深海潮汐咏叹',
+    qSkillDesc: '召唤洛蕾莱幻影掀起大范围深海潮汐，持续水波伤害并强力减速 40%',
+    cooldown: 11.0,
+    defaultSonatas: ['freezing_frost', 'moonlit_clouds'],
+    accent: '#38bdf8',
+  },
+  crownless: {
+    id: 'crownless',
+    name: '无冠者',
+    tier: '周本级',
+    cost: 4,
+    qSkillName: '暗雷三连突刺',
+    qSkillDesc: '化身无冠者虚影高速三连暗雷长枪突刺，附带巨额共振度破韧！',
+    cooldown: 10.0,
+    defaultSonatas: ['sun_sinking_eclipse', 'moonlit_clouds'],
+    accent: '#a855f7',
+  },
+  jue: {
+    id: 'jue',
+    name: '岁主·角',
+    tier: '周本级',
+    cost: 4,
+    qSkillName: '岁时雷罚降临',
+    qSkillDesc: '召唤岁主·角虚影冻结周围小怪 2.5 秒并降下 5 道追踪天雷！',
+    cooldown: 12.0,
+    defaultSonatas: ['celestial_light', 'moonlit_clouds'],
+    accent: '#fde047',
   },
 };
 
 export const SONATA_DEFS: Record<SonataId, { name: string; color: string; twoDesc: string; fiveDesc: string }> = {
-  eternal_radiance: {
-    name: '此间永驻之光',
-    color: '#facc15',
-    twoDesc: '衍射伤害 +20%',
-    fiveDesc: '施加光噪时暴击率 +25%、衍射再 +30%',
+  celestial_light: {
+    name: SONATA_CATALOG.celestial_light.name,
+    color: SONATA_CATALOG.celestial_light.color,
+    twoDesc: SONATA_CATALOG.celestial_light.twoDesc,
+    fiveDesc: SONATA_CATALOG.celestial_light.fiveDesc,
   },
-  midnight_veil: {
-    name: '幽夜隐匿之帷',
-    color: '#a855f7',
-    twoDesc: '湮灭伤害 +20%',
-    fiveDesc: '延奏离场释放 480% 湮灭冲击并增伤登场角色 +20%',
+  sun_sinking_eclipse: {
+    name: SONATA_CATALOG.sun_sinking_eclipse.name,
+    color: SONATA_CATALOG.sun_sinking_eclipse.color,
+    twoDesc: SONATA_CATALOG.sun_sinking_eclipse.twoDesc,
+    fiveDesc: SONATA_CATALOG.sun_sinking_eclipse.fiveDesc,
   },
   moonlit_clouds: {
-    name: '轻云出月',
-    color: '#38bdf8',
-    twoDesc: '共鸣效率 +25%',
-    fiveDesc: '延奏后下一位领队攻击力 +35% 持续 15 秒',
+    name: SONATA_CATALOG.moonlit_clouds.name,
+    color: SONATA_CATALOG.moonlit_clouds.color,
+    twoDesc: SONATA_CATALOG.moonlit_clouds.twoDesc,
+    fiveDesc: SONATA_CATALOG.moonlit_clouds.fiveDesc,
+  },
+  freezing_frost: {
+    name: SONATA_CATALOG.freezing_frost.name,
+    color: SONATA_CATALOG.freezing_frost.color,
+    twoDesc: SONATA_CATALOG.freezing_frost.twoDesc,
+    fiveDesc: SONATA_CATALOG.freezing_frost.fiveDesc,
   },
 };
 
@@ -233,7 +290,7 @@ export function tuneEchoInstance(echo: EchoInstance, rng: SeededRNG): {
  * 5-to-1 Echo Fusion Furnace: high chance for 4C Boss Echoes & Shiny Echoes!
  */
 export function fuseEchoesToNew(rng: SeededRNG): EchoInstance {
-  const bossIds: EchoId[] = ['sentry_construct', 'dragon_of_dirge', 'nightmare_hecate'];
+  const bossIds: EchoId[] = ['sentry_construct', 'dragon_of_dirge', 'nightmare_hecate', 'lorelei', 'crownless', 'jue'];
   const eliteIds: EchoId[] = ['cuddle_wuddle', 'diurnus_knight'];
   const mobIds: EchoId[] = ['gulpuff', 'chest_mimic', 'prism', 'hoartoise'];
   const roll = rng.next();
@@ -299,7 +356,7 @@ export function createStarterEchoes(richDebug = false): EchoInstance[] {
       shiny: false,
       mainStat: 'spectroDmg',
       mainVal: 26,
-      sonata: 'eternal_radiance',
+      sonata: 'celestial_light',
     },
     {
       uid: 'starter_gulpuff',
@@ -309,7 +366,7 @@ export function createStarterEchoes(richDebug = false): EchoInstance[] {
       shiny: false,
       mainStat: 'energyRegen',
       mainVal: 14,
-      sonata: 'eternal_radiance',
+      sonata: 'celestial_light',
     },
     {
       uid: 'starter_mimic',
@@ -319,42 +376,71 @@ export function createStarterEchoes(richDebug = false): EchoInstance[] {
       shiny: false,
       mainStat: 'havocDmg',
       mainVal: 12,
-      sonata: 'midnight_veil',
+      sonata: 'sun_sinking_eclipse',
+    },
+    {
+      uid: 'starter_hoartoise',
+      id: 'hoartoise',
+      cost: 1,
+      rarity: 'blue',
+      shiny: false,
+      mainStat: 'energyRegen',
+      mainVal: 13,
+      sonata: 'freezing_frost',
     },
   ];
   if (richDebug) {
     base.push(
-      { uid: 'dbg_hecate', id: 'nightmare_hecate', cost: 4, rarity: 'gold', shiny: false, mainStat: 'critRate', mainVal: 22, sonata: 'midnight_veil' },
+      { uid: 'dbg_hecate', id: 'nightmare_hecate', cost: 4, rarity: 'gold', shiny: false, mainStat: 'critRate', mainVal: 22, sonata: 'sun_sinking_eclipse' },
+      { uid: 'dbg_lorelei', id: 'lorelei', cost: 4, rarity: 'gold', shiny: false, mainStat: 'critDmg', mainVal: 44, sonata: 'freezing_frost' },
+      { uid: 'dbg_crownless', id: 'crownless', cost: 4, rarity: 'gold', shiny: false, mainStat: 'critRate', mainVal: 24, sonata: 'sun_sinking_eclipse' },
+      { uid: 'dbg_jue', id: 'jue', cost: 4, rarity: 'gold', shiny: true, mainStat: 'critDmg', mainVal: 48, sonata: 'celestial_light' },
       { uid: 'dbg_s1', id: 'gulpuff', cost: 1, rarity: 'blue', shiny: false, mainStat: 'energyRegen', mainVal: 12, sonata: 'moonlit_clouds' },
-      { uid: 'dbg_s2', id: 'hoartoise', cost: 1, rarity: 'blue', shiny: false, mainStat: 'havocDmg', mainVal: 11, sonata: 'moonlit_clouds' },
-      { uid: 'dbg_s3', id: 'prism', cost: 1, rarity: 'purple', shiny: false, mainStat: 'spectroDmg', mainVal: 16, sonata: 'eternal_radiance' },
-      { uid: 'dbg_s4', id: 'chest_mimic', cost: 1, rarity: 'blue', shiny: false, mainStat: 'critDmg', mainVal: 20, sonata: 'midnight_veil' },
-      { uid: 'dbg_s5', id: 'cuddle_wuddle', cost: 3, rarity: 'purple', shiny: false, mainStat: 'havocDmg', mainVal: 21, sonata: 'midnight_veil' },
-      { uid: 'dbg_s6', id: 'hoartoise', cost: 1, rarity: 'gold', shiny: false, mainStat: 'critRate', mainVal: 15, sonata: 'eternal_radiance' },
+      { uid: 'dbg_s2', id: 'hoartoise', cost: 1, rarity: 'blue', shiny: false, mainStat: 'havocDmg', mainVal: 11, sonata: 'freezing_frost' },
+      { uid: 'dbg_s3', id: 'prism', cost: 1, rarity: 'purple', shiny: false, mainStat: 'spectroDmg', mainVal: 16, sonata: 'celestial_light' },
+      { uid: 'dbg_s4', id: 'chest_mimic', cost: 1, rarity: 'blue', shiny: false, mainStat: 'critDmg', mainVal: 20, sonata: 'sun_sinking_eclipse' },
+      { uid: 'dbg_s5', id: 'cuddle_wuddle', cost: 3, rarity: 'purple', shiny: false, mainStat: 'havocDmg', mainVal: 21, sonata: 'sun_sinking_eclipse' },
+      { uid: 'dbg_s6', id: 'hoartoise', cost: 1, rarity: 'gold', shiny: false, mainStat: 'critRate', mainVal: 15, sonata: 'celestial_light' },
     );
   }
   return base;
 }
 
+/**
+ * Curated Training Arena 20-Echo Pack: 5 complete 12-COST pieces for EVERY Sonata set
+ * (浮星祛暗 / 沉日劫明 / 轻云出月 / 凝夜白霜) so players can test all 4 5-piece auras & buffs in 1 click!
+ */
+export function createTrainingSonataEchoes(): EchoInstance[] {
+  return [
+    // 浮星祛暗 (4+3+3+1+1 = 12C)
+    { uid: 'trn_cel_4', id: 'jue', cost: 4, rarity: 'gold', shiny: true, mainStat: 'critRate', mainVal: 26, sonata: 'celestial_light', isDoubleCrit: true, subStats: [{ kind: 'critRate', val: 10, isPercent: true }, { kind: 'critDmg', val: 20, isPercent: true }, { kind: 'spectroDmg', val: 12, isPercent: true }] },
+    { uid: 'trn_cel_3a', id: 'diurnus_knight', cost: 3, rarity: 'gold', shiny: false, mainStat: 'spectroDmg', mainVal: 28, sonata: 'celestial_light' },
+    { uid: 'trn_cel_3b', id: 'diurnus_knight', cost: 3, rarity: 'gold', shiny: false, mainStat: 'spectroDmg', mainVal: 26, sonata: 'celestial_light' },
+    { uid: 'trn_cel_1a', id: 'prism', cost: 1, rarity: 'gold', shiny: false, mainStat: 'critDmg', mainVal: 22, sonata: 'celestial_light' },
+    { uid: 'trn_cel_1b', id: 'gulpuff', cost: 1, rarity: 'gold', shiny: false, mainStat: 'energyRegen', mainVal: 18, sonata: 'celestial_light' },
+    // 沉日劫明 (4+3+3+1+1 = 12C)
+    { uid: 'trn_sun_4', id: 'nightmare_hecate', cost: 4, rarity: 'gold', shiny: true, mainStat: 'critDmg', mainVal: 48, sonata: 'sun_sinking_eclipse', isDoubleCrit: true, subStats: [{ kind: 'critRate', val: 10, isPercent: true }, { kind: 'critDmg', val: 21, isPercent: true }, { kind: 'havocDmg', val: 13, isPercent: true }] },
+    { uid: 'trn_sun_3a', id: 'cuddle_wuddle', cost: 3, rarity: 'gold', shiny: false, mainStat: 'havocDmg', mainVal: 28, sonata: 'sun_sinking_eclipse' },
+    { uid: 'trn_sun_3b', id: 'cuddle_wuddle', cost: 3, rarity: 'gold', shiny: false, mainStat: 'havocDmg', mainVal: 26, sonata: 'sun_sinking_eclipse' },
+    { uid: 'trn_sun_1a', id: 'chest_mimic', cost: 1, rarity: 'gold', shiny: false, mainStat: 'critRate', mainVal: 15, sonata: 'sun_sinking_eclipse' },
+    { uid: 'trn_sun_1b', id: 'prism', cost: 1, rarity: 'gold', shiny: false, mainStat: 'havocDmg', mainVal: 18, sonata: 'sun_sinking_eclipse' },
+    // 轻云出月 (4+3+3+1+1 = 12C)
+    { uid: 'trn_moon_4', id: 'crownless', cost: 4, rarity: 'gold', shiny: false, mainStat: 'critRate', mainVal: 24, sonata: 'moonlit_clouds' },
+    { uid: 'trn_moon_3a', id: 'diurnus_knight', cost: 3, rarity: 'gold', shiny: false, mainStat: 'energyRegen', mainVal: 30, sonata: 'moonlit_clouds' },
+    { uid: 'trn_moon_3b', id: 'cuddle_wuddle', cost: 3, rarity: 'gold', shiny: false, mainStat: 'energyRegen', mainVal: 28, sonata: 'moonlit_clouds' },
+    { uid: 'trn_moon_1a', id: 'gulpuff', cost: 1, rarity: 'gold', shiny: false, mainStat: 'energyRegen', mainVal: 20, sonata: 'moonlit_clouds' },
+    { uid: 'trn_moon_1b', id: 'chest_mimic', cost: 1, rarity: 'gold', shiny: false, mainStat: 'critDmg', mainVal: 22, sonata: 'moonlit_clouds' },
+    // 凝夜白霜 (4+3+3+1+1 = 12C)
+    { uid: 'trn_frz_4', id: 'lorelei', cost: 4, rarity: 'gold', shiny: true, mainStat: 'critRate', mainVal: 25, sonata: 'freezing_frost' },
+    { uid: 'trn_frz_3a', id: 'cuddle_wuddle', cost: 3, rarity: 'gold', shiny: false, mainStat: 'energyRegen', mainVal: 28, sonata: 'freezing_frost' },
+    { uid: 'trn_frz_3b', id: 'diurnus_knight', cost: 3, rarity: 'gold', shiny: false, mainStat: 'spectroDmg', mainVal: 26, sonata: 'freezing_frost' },
+    { uid: 'trn_frz_1a', id: 'hoartoise', cost: 1, rarity: 'gold', shiny: false, mainStat: 'energyRegen', mainVal: 20, sonata: 'freezing_frost' },
+    { uid: 'trn_frz_1b', id: 'gulpuff', cost: 1, rarity: 'gold', shiny: false, mainStat: 'critDmg', mainVal: 22, sonata: 'freezing_frost' },
+  ];
+}
+
 export function computeSonataBonuses(equipped: EchoInstance[]): SonataBonusSummary[] {
-  const counts: Record<SonataId, number> = {
-    eternal_radiance: 0,
-    midnight_veil: 0,
-    moonlit_clouds: 0,
-  };
-  for (const e of equipped) {
-    counts[e.sonata]++;
-  }
-  return (Object.keys(SONATA_DEFS) as SonataId[])
-    .map((id) => ({
-      id,
-      name: SONATA_DEFS[id].name,
-      count: counts[id],
-      twoPc: counts[id] >= 2,
-      fivePc: counts[id] >= 5,
-      color: SONATA_DEFS[id].color,
-    }))
-    .filter((s) => s.count > 0);
+  return computeSonataSetSummaries(equipped);
 }
 
 export function echoScore(e: EchoInstance): number {

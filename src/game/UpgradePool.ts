@@ -322,7 +322,7 @@ export const METAPHOR_DEFS: Record<UpgradeMetaphorId, MetaphorDef> = {
 export const ALL_METAPHOR_IDS = Object.keys(METAPHOR_DEFS) as UpgradeMetaphorId[];
 export const METAMORPHOSIS_IDS = ALL_METAPHOR_IDS.filter((id) => METAPHOR_DEFS[id].isMetamorphosis);
 
-export const BOSS_ECHO_META: Record<'sentry_construct' | 'dragon_of_dirge' | 'nightmare_hecate', { name: string; subtitle: string; spawnSec: number }> = {
+export const BOSS_ECHO_META: Record<import('./types').BossId, { name: string; subtitle: string; spawnSec: number }> = {
   sentry_construct: {
     name: '异构武装',
     subtitle: '2:00 怒涛级 (4C) · 击败进入「焚炎悲恸荒原」',
@@ -336,6 +336,21 @@ export const BOSS_ECHO_META: Record<'sentry_construct' | 'dragon_of_dirge' | 'ni
   nightmare_hecate: {
     name: '梦魇·赫卡忒',
     subtitle: '6:00 周本级 (4C) · 四连甩鞭终极死斗！',
+    spawnSec: 360,
+  },
+  lorelei: {
+    name: '洛蕾莱',
+    subtitle: '周本级 (4C) · 昼夜领域交替 & 深海致幻弹幕！',
+    spawnSec: 360,
+  },
+  crownless: {
+    name: '无冠者',
+    subtitle: '周本级 (4C) · 五连疾风枪舞极速拼刀！',
+    spawnSec: 360,
+  },
+  jue: {
+    name: '岁主·角',
+    subtitle: '周本级 (4C) · 时序凝滞结界 & 天雷龙息横扫！',
     spawnSec: 360,
   },
 };

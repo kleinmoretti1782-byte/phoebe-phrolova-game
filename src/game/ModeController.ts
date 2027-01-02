@@ -1,4 +1,4 @@
-import type { EchoInstance, UpgradeMetaphorId } from './types';
+import type { BossId, EchoInstance, UpgradeMetaphorId } from './types';
 
 export interface CrisisModifierDef {
   id: string;
@@ -6,10 +6,11 @@ export interface CrisisModifierDef {
   category: 'survival' | 'boss' | 'hazard';
   stars: number;
   desc: string;
+  bossFilter?: BossId;
 }
 
 /**
- * 12 selectable Hologram Strategy 6 Crisis Modifiers (total = 18 stars exact!)
+ * 15 selectable Hologram Strategy 6 Crisis Modifiers (12 universal + 3 v3.3 Boss-Exclusive!)
  */
 export const CRISIS_MODIFIERS: CrisisModifierDef[] = [
   // Survival & Control (7 stars)
@@ -17,11 +18,14 @@ export const CRISIS_MODIFIERS: CrisisModifierDef[] = [
   { id: 'no_skewer', name: '禁用回血烤串', category: 'survival', stars: 2, desc: '全场不再掉落或生效烤串回复' },
   { id: 'bleed_dot', name: '每秒持续流血', category: 'survival', stars: 2, desc: '战斗中每秒流失 2 点生命（最低保留 1）' },
   { id: 'dodge_slow_cd', name: '极限闪避冷却 +40%', category: 'survival', stars: 1, desc: '闪避冷却时间提高 40%' },
-  // Boss Buffs (7 stars)
-  { id: 'boss_hp_up', name: 'Boss 血量 +60%', category: 'boss', stars: 2, desc: '三位阶段 Boss 生命值提升 60%' },
+  // Boss Buffs (7 stars + 6 boss-specific stars)
+  { id: 'boss_hp_up', name: 'Boss 血量 +60%', category: 'boss', stars: 2, desc: '阶段 Boss 生命值提升 60%' },
   { id: 'boss_aggro_up', name: 'Boss 攻击与移速 +35%', category: 'boss', stars: 2, desc: 'Boss 行动节奏与追击速度加快 35%' },
   { id: 'boss_vib_up', name: '韧性白条 +50%', category: 'boss', stars: 1, desc: 'Boss 共振度白条上限提升 50%' },
-  { id: 'boss_phase2_start', name: '开局狂暴二阶段', category: 'boss', stars: 2, desc: '梦魇·赫卡忒登场即进入四连甩鞭二阶段' },
+  { id: 'boss_phase2_start', name: '开局狂暴二阶段', category: 'boss', stars: 2, desc: '周本 Boss 登场即进入二阶段狂暴招式' },
+  { id: 'lorelei_night_deluge', name: '洛蕾莱·永夜水泡潮', category: 'boss', stars: 2, bossFilter: 'lorelei', desc: '洛蕾莱黑夜水泡密度 +50%，昼态护盾回血加快' },
+  { id: 'crownless_hyper_chain', name: '无冠者·极速五连枪舞', category: 'boss', stars: 2, bossFilter: 'crownless', desc: '无冠者五连拼刀间隔缩短 25%，暗雷背刺更频密' },
+  { id: 'jue_chronos_storm', name: '岁主·永劫天雷阵', category: 'boss', stars: 2, bossFilter: 'jue', desc: '时序凝滞减速加剧，全场天雷柱落雷频率翻倍' },
   // Extra Threats (4 stars)
   { id: 'red_cuddle_ally', name: '120级红名巨布偶协战', category: 'hazard', stars: 1, desc: 'Boss 战开场额外刷出 Lv.120 红名巨布偶' },
   { id: 'arena_fissures', name: '场地周期性喷火', category: 'hazard', stars: 1, desc: '启用第 2 幕地裂间歇喷火机关' },
@@ -29,7 +33,7 @@ export const CRISIS_MODIFIERS: CrisisModifierDef[] = [
   { id: 'echo_cd_up', name: '声骸冷却 +50%', category: 'hazard', stars: 1, desc: 'Q 键声骸主动技冷却时间 +50%' },
 ];
 
-export const MAX_CRISIS_STARS = CRISIS_MODIFIERS.reduce((a, b) => a + b.stars, 0); // 18
+export const MAX_CRISIS_STARS = CRISIS_MODIFIERS.filter((m) => !m.bossFilter).reduce((a, b) => a + b.stars, 0); // 18 base (+2 per boss-exclusive)
 
 export function calcCrisisStars(ids: string[]): number {
   const set = new Set(ids);
@@ -54,6 +58,8 @@ export const TOWER_AFFIXES: TowerAffixDef[] = [
 export interface HologramConfig {
   crisisIds: string[];
   metamorphIds: UpgradeMetaphorId[];
+  targetBoss?: BossId | 'classic_trio';
+  ghostCode?: string;
 }
 
 export interface TrainingFlags {
@@ -61,6 +67,7 @@ export interface TrainingFlags {
   infiniteEnergy: boolean;
   fullConcerto: boolean;
   zeroEchoCd: boolean;
+  maxResonanceS6: boolean;
 }
 
 export function createDefaultTrainingFlags(): TrainingFlags {
@@ -69,6 +76,7 @@ export function createDefaultTrainingFlags(): TrainingFlags {
     infiniteEnergy: true,
     fullConcerto: false,
     zeroEchoCd: false,
+    maxResonanceS6: false,
   };
 }
 
@@ -85,7 +93,7 @@ export function createHologramPresetEchoes(): EchoInstance[] {
       shiny: true,
       mainStat: 'critRate',
       mainVal: 26,
-      sonata: 'midnight_veil',
+      sonata: 'sun_sinking_eclipse',
       isDoubleCrit: true,
       subStats: [
         { kind: 'critRate', val: 10, isPercent: true },
@@ -101,7 +109,7 @@ export function createHologramPresetEchoes(): EchoInstance[] {
       shiny: false,
       mainStat: 'spectroDmg',
       mainVal: 30,
-      sonata: 'eternal_radiance',
+      sonata: 'celestial_light',
       subStats: [
         { kind: 'critRate', val: 9, isPercent: true },
         { kind: 'spectroDmg', val: 12, isPercent: true },
@@ -116,7 +124,7 @@ export function createHologramPresetEchoes(): EchoInstance[] {
       shiny: false,
       mainStat: 'havocDmg',
       mainVal: 30,
-      sonata: 'midnight_veil',
+      sonata: 'sun_sinking_eclipse',
       subStats: [
         { kind: 'critDmg', val: 18, isPercent: true },
         { kind: 'havocDmg', val: 12, isPercent: true },
@@ -146,7 +154,7 @@ export function createHologramPresetEchoes(): EchoInstance[] {
       shiny: false,
       mainStat: 'critDmg',
       mainVal: 28,
-      sonata: 'eternal_radiance',
+      sonata: 'celestial_light',
       subStats: [
         { kind: 'critDmg', val: 17, isPercent: true },
         { kind: 'critRate', val: 8, isPercent: true },
@@ -163,10 +171,21 @@ export class ModeController {
   public towerAffix: TowerAffixDef = TOWER_AFFIXES[0];
   public towerFloorTimeSec = 0;
   public towerChoosingDoor = false;
-  public bossRushStage = 0; // 0=sentry, 1=dragon, 2=hecate
+  public bossRushStage = 0; // 0..2 for classic trio, or 0 for single selected boss
+  public bossRushQueue: BossId[] = ['sentry_construct', 'dragon_of_dirge', 'nightmare_hecate'];
+  public hologramTargetBoss: BossId | 'classic_trio' = 'classic_trio';
   public bossRushInterlude = 0;
+  // v3.3 Milestone 4: 6-Boss Finale Rush (终焉车轮战) state
+  public finaleStage = 0; // 0..5
+  public finaleSupplyActive = false;
+  public finaleSupplyTimer = 0;
+  public finaleAtkBonusPct = 0; // +20 per tactical supply pick
+  public finaleP1Picked = false;
+  public finaleP2Picked = false;
+  public finaleP3Picked = false;
   public trainingFlags: TrainingFlags = createDefaultTrainingFlags();
   public hecateDrillActive = false;
+  public activeDrillKind: 'none' | 'hecate' | 'lorelei' | 'crownless' | 'jue' = 'none';
   public drillParryStreak = 0;
   public prismJammerTimer = 25;
 
@@ -178,9 +197,19 @@ export class ModeController {
     this.towerFloorTimeSec = 0;
     this.towerChoosingDoor = false;
     this.bossRushStage = 0;
+    this.bossRushQueue = ['sentry_construct', 'dragon_of_dirge', 'nightmare_hecate'];
+    this.hologramTargetBoss = 'classic_trio';
     this.bossRushInterlude = 0;
+    this.finaleStage = 0;
+    this.finaleSupplyActive = false;
+    this.finaleSupplyTimer = 0;
+    this.finaleAtkBonusPct = 0;
+    this.finaleP1Picked = false;
+    this.finaleP2Picked = false;
+    this.finaleP3Picked = false;
     this.trainingFlags = createDefaultTrainingFlags();
     this.hecateDrillActive = false;
+    this.activeDrillKind = 'none';
     this.drillParryStreak = 0;
     this.prismJammerTimer = 25;
   }

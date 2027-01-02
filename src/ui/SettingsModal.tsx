@@ -1,20 +1,45 @@
-import React, { useState } from 'react';
-import { Volume2, VolumeX, X } from 'lucide-react';
+import React, { useRef, useState } from 'react';
+import { Gamepad2, Music, Trash2, Volume2, VolumeX, X } from 'lucide-react';
 import { exportSaveCode, importSaveCode } from '../game/MetaStorage';
 import type { GameSettings, MetaSave } from '../game/types';
 
 interface SettingsModalProps {
   settings: GameSettings;
   metaSave: MetaSave;
+  localMusicName: string | null;
+  gamepadName: string | null;
+  onLoadLocalMusic: (file: File) => Promise<{ ok: boolean; error?: string; trackName?: string }>;
+  onUnloadLocalMusic: () => void;
   onImportSave: (next: MetaSave) => void;
   onChange: (next: GameSettings) => void;
   onClose: () => void;
 }
 
-export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, metaSave, onImportSave, onChange, onClose }) => {
+export const SettingsModal: React.FC<SettingsModalProps> = ({
+  settings,
+  metaSave,
+  localMusicName,
+  gamepadName,
+  onLoadLocalMusic,
+  onUnloadLocalMusic,
+  onImportSave,
+  onChange,
+  onClose,
+}) => {
   const [backupText, setBackupText] = useState('');
   const [backupMsg, setBackupMsg] = useState('');
+  const [musicMsg, setMusicMsg] = useState('');
+  const musicInputRef = useRef<HTMLInputElement | null>(null);
   const patch = (p: Partial<GameSettings>) => onChange({ ...settings, ...p });
+
+  const handleAudioPick = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const res = await onLoadLocalMusic(file);
+    if (res.ok) setMusicMsg(`✓ 已加载「${res.trackName}」· 战场光环将随低频鼓点实时跳动！`);
+    else setMusicMsg(`⚠ ${res.error ?? '加载失败'}`);
+    e.target.value = '';
+  };
 
   const handleExport = () => {
     const code = exportSaveCode(metaSave);
@@ -199,7 +224,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, metaSave
           </div>
         </div>
 
-        <div className="grid grid-cols-3 gap-2">
+        <div className="grid grid-cols-2 gap-2">
           <label className="flex cursor-pointer items-center justify-between rounded-xl border-2 border-ink bg-white px-2.5 py-2 text-[11px] font-black">
             <span>伤害数字</span>
             <input
@@ -227,6 +252,71 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, metaSave
               className="h-4 w-4 accent-[#22c55e]"
             />
           </label>
+          <label className="flex cursor-pointer items-center justify-between rounded-xl border-2 border-ink bg-white px-2.5 py-2 text-[11px] font-black">
+            <span>显示引擎性能监控</span>
+            <input
+              type="checkbox"
+              checked={Boolean(settings.showPerfMonitor)}
+              onChange={(e) => patch({ showPerfMonitor: e.target.checked })}
+              className="h-4 w-4 accent-[#a855f7]"
+            />
+          </label>
+          <label className="col-span-2 flex cursor-pointer items-center justify-between rounded-xl border-2 border-ink bg-[#eff6ff] px-2.5 py-2 text-[11px] font-black">
+            <span className="flex items-center gap-1.5">
+              <Gamepad2 className="h-4 w-4 text-[#0284c7]" />
+              <span>手柄震动反馈 (Dual-Rumble){gamepadName ? ` · 已连接: ${gamepadName}` : ' · 支持 Xbox / PS / Switch Pro 即插即用'}</span>
+            </span>
+            <input
+              type="checkbox"
+              checked={settings.gamepadVibration !== false}
+              onChange={(e) => patch({ gamepadVibration: e.target.checked })}
+              className="h-4 w-4 accent-[#0284c7]"
+            />
+          </label>
+        </div>
+
+        {/* Local Music MP3/WAV/OGG Dynamic Beat Mode */}
+        <div className="rounded-2xl border-2 border-ink bg-gradient-to-r from-[#eef2ff] to-[#fdf2f8] p-3">
+          <div className="mb-1.5 flex items-center justify-between gap-2">
+            <span className="flex items-center gap-1 text-xs font-black text-[#4338ca]">
+              <Music className="h-4 w-4" />🎵 导入本地音乐（动态鼓点节拍战）
+            </span>
+            <div className="flex gap-1.5">
+              <input
+                ref={musicInputRef}
+                type="file"
+                accept="audio/mp3,audio/mpeg,audio/wav,audio/ogg,.mp3,.wav,.ogg"
+                onChange={handleAudioPick}
+                className="hidden"
+              />
+              <button
+                type="button"
+                data-testid="settings-import-music-btn"
+                onClick={() => musicInputRef.current?.click()}
+                className="storybook-btn min-h-[34px] rounded-xl bg-[#fde047] px-2.5 py-1 text-[10px] font-black text-ink"
+              >
+                选择 MP3/WAV/OGG
+              </button>
+              {localMusicName && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onUnloadLocalMusic();
+                    setMusicMsg('已卸载本地音乐，恢复默认合成器 BGM。');
+                  }}
+                  className="storybook-btn flex min-h-[34px] items-center gap-1 rounded-xl bg-[#fecdd3] px-2 py-1 text-[10px] font-black text-phrolova"
+                >
+                  <Trash2 className="h-3 w-3" />卸载
+                </button>
+              )}
+            </div>
+          </div>
+          <div className="text-[10px] font-bold text-ink-soft">
+            {localMusicName
+              ? `当前音轨：${localMusicName}（支持直接将 MP3/WAV 拖入游戏窗口！踩中鼓点 ±120ms 触发 BEAT PERFECT +25% 伤害）`
+              : '也可直接把本地 MP3/WAV/OGG 文件拖拽到游戏窗口，实时解析低频鼓点并点亮律动光环！'}
+          </div>
+          {musicMsg && <div className="mt-1 text-[10px] font-black text-[#4338ca]">{musicMsg}</div>}
         </div>
 
         {/* Save Backup Export / Import (Base64 + Deep Merge validated) */}

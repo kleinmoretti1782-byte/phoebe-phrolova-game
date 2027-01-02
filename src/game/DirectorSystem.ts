@@ -10,7 +10,8 @@ import {
   type EchoId,
   type ElementType,
 } from './types';
-import type { ArenaObstacle, EchoEnemyEntity, FissureVent, GrappleAnchor, PicnicPad, Spotlight } from './Entities';
+import type { ArenaObstacle, DataPortal, EchoEnemyEntity, FissureVent, GrappleAnchor, JumpPad, LowGravZone, PicnicPad, Spotlight } from './Entities';
+import type { SelectableMapId } from './MapRegistry';
 import { BOSS_ECHO_META } from './UpgradePool';
 
 export interface ArenaLayout {
@@ -19,6 +20,9 @@ export interface ArenaLayout {
   fissures: FissureVent[];
   spotlights: Spotlight[];
   grappleAnchors: GrappleAnchor[];
+  jumpPads: JumpPad[];
+  dataPortals: DataPortal[];
+  lowGravZones: LowGravZone[];
 }
 
 export interface DirectorEvents {
@@ -63,63 +67,149 @@ export class DirectorSystem {
     return this.nextId++;
   }
 
-  generateArenaLayout(): ArenaLayout {
+  generateArenaLayout(selectedMap: SelectableMapId = 'classic_auto'): ArenaLayout {
     const cx = WORLD_W / 2;
     const cy = WORLD_H / 2;
 
-    const picnicPads: PicnicPad[] = [
-      { x: cx, y: cy, w: 220, h: 150, rot: -0.04 },
-      { x: cx - 580, y: cy - 420, w: 190, h: 135, rot: 0.09 },
-      { x: cx + 580, y: cy - 420, w: 190, h: 135, rot: -0.09 },
-      { x: cx - 580, y: cy + 440, w: 190, h: 135, rot: -0.08 },
-      { x: cx + 580, y: cy + 440, w: 190, h: 135, rot: 0.08 },
-    ];
+    const picnicPads: PicnicPad[] =
+      selectedMap === 'classic_auto'
+        ? [
+            { x: cx, y: cy, w: 220, h: 150, rot: -0.04 },
+            { x: cx - 580, y: cy - 420, w: 190, h: 135, rot: 0.09 },
+            { x: cx + 580, y: cy - 420, w: 190, h: 135, rot: -0.09 },
+            { x: cx - 580, y: cy + 440, w: 190, h: 135, rot: -0.08 },
+            { x: cx + 580, y: cy + 440, w: 190, h: 135, rot: 0.08 },
+          ]
+        : [];
 
     const obstacles: ArenaObstacle[] = [];
-    // Stone pillar cover (Stage 1+)
-    const pillarRing = [
-      { x: cx - 360, y: cy - 260 },
-      { x: cx + 360, y: cy - 260 },
-      { x: cx - 360, y: cy + 280 },
-      { x: cx + 360, y: cy + 280 },
-      { x: cx - 820, y: cy },
-      { x: cx + 820, y: cy },
-      { x: cx, y: cy - 680 },
-      { x: cx, y: cy + 680 },
-    ];
+    const jumpPads: JumpPad[] = [];
+    const dataPortals: DataPortal[] = [];
+    const lowGravZones: LowGravZone[] = [];
+
+    // Stone pillar cover (fewer on Tethys starfield so portals/low-grav stay open!)
+    const pillarRing =
+      selectedMap === 'black_shores_tethys'
+        ? [
+            { x: cx - 420, y: cy - 320 },
+            { x: cx + 420, y: cy - 320 },
+            { x: cx - 420, y: cy + 320 },
+            { x: cx + 420, y: cy + 320 },
+          ]
+        : [
+            { x: cx - 360, y: cy - 260 },
+            { x: cx + 360, y: cy - 260 },
+            { x: cx - 360, y: cy + 280 },
+            { x: cx + 360, y: cy + 280 },
+            { x: cx - 820, y: cy },
+            { x: cx + 820, y: cy },
+            { x: cx, y: cy - 680 },
+            { x: cx, y: cy + 680 },
+          ];
     for (const p of pillarRing) {
-      obstacles.push({ id: this.nextId++, kind: 'pillar', x: p.x, y: p.y, radius: 42, minStage: 1, fuseTimer: 0, broken: false });
+      obstacles.push({ id: this.nextId++, kind: 'pillar', x: p.x, y: p.y, radius: 40, minStage: 1, fuseTimer: 0, broken: false });
     }
 
-    // Explosive resonance crystal barrels (Stage 2+)
-    for (let i = 0; i < 10; i++) {
-      const a = (i / 10) * Math.PI * 2 + 0.25;
-      const dist = i % 2 === 0 ? 470 : 790;
-      obstacles.push({
-        id: this.nextId++,
-        kind: 'crystal_barrel',
-        x: cx + Math.cos(a) * dist,
-        y: cy + Math.sin(a) * dist,
-        radius: 26,
-        minStage: 2,
-        fuseTimer: 0,
-        broken: false,
-      });
+    if (selectedMap === 'rinascita_carnival') {
+      // 8 Explosive Firework Barrels (hit -> 0.35s fuse -> huge colorful stun explosion, respawns every 18s!)
+      for (let i = 0; i < 8; i++) {
+        const a = (i / 8) * Math.PI * 2 + 0.32;
+        const dist = i % 2 === 0 ? 310 : 620;
+        obstacles.push({
+          id: this.nextId++,
+          kind: 'firework_barrel',
+          x: cx + Math.cos(a) * dist,
+          y: cy + Math.sin(a) * dist,
+          radius: 28,
+          minStage: 1,
+          fuseTimer: 0,
+          broken: false,
+          respawnTimer: 0,
+        });
+      }
+      // 4 Carnival Spring Jump Pads (step on -> launch skyward -> chain directly into Plunge Slam!)
+      const padOffsets = [
+        { dx: -250, dy: 0 },
+        { dx: 250, dy: 0 },
+        { dx: 0, dy: -240 },
+        { dx: 0, dy: 240 },
+      ];
+      for (const po of padOffsets) {
+        jumpPads.push({ id: this.nextId++, x: cx + po.dx, y: cy + po.dy, radius: 44, pulseCd: 0 });
+      }
+    } else if (selectedMap === 'mt_firmament_snow') {
+      // 8 Shatterable Frost Ice Pillars (break -> freeze surrounding mobs for 3s, respawns every 16s!)
+      for (let i = 0; i < 8; i++) {
+        const a = (i / 8) * Math.PI * 2 + 0.2;
+        const dist = i % 2 === 0 ? 290 : 580;
+        obstacles.push({
+          id: this.nextId++,
+          kind: 'ice_pillar',
+          x: cx + Math.cos(a) * dist,
+          y: cy + Math.sin(a) * dist,
+          radius: 30,
+          minStage: 1,
+          fuseTimer: 0,
+          broken: false,
+          respawnTimer: 0,
+        });
+      }
+    } else if (selectedMap === 'black_shores_tethys') {
+      // 2 Paired Bi-Directional Data Portals (West <-> East cyan, North <-> South violet; 4s cooldown!)
+      dataPortals.push(
+        { id: this.nextId++, pairId: 1, x: cx - 540, y: cy, targetX: cx + 540, targetY: cy, radius: 46, color: '#38bdf8' },
+        { id: this.nextId++, pairId: 1, x: cx + 540, y: cy, targetX: cx - 540, targetY: cy, radius: 46, color: '#38bdf8' },
+        { id: this.nextId++, pairId: 2, x: cx, y: cy - 460, targetX: cx, targetY: cy + 460, radius: 46, color: '#a855f7' },
+        { id: this.nextId++, pairId: 2, x: cx, y: cy + 460, targetX: cx, targetY: cy - 460, radius: 46, color: '#a855f7' }
+      );
+      // 3 Low-Gravity Star Leap Zones (+85% airborne hang time & boosted jump/grapple arcs!)
+      lowGravZones.push(
+        { id: this.nextId++, x: cx, y: cy, radius: 185 },
+        { id: this.nextId++, x: cx - 320, y: cy - 230, radius: 155 },
+        { id: this.nextId++, x: cx + 320, y: cy + 230, radius: 155 }
+      );
+      // 2 Star-Jump pads inside outer quadrants to make low-grav aerial combos super accessible!
+      jumpPads.push(
+        { id: this.nextId++, x: cx - 190, y: cy + 160, radius: 42, pulseCd: 0 },
+        { id: this.nextId++, x: cx + 190, y: cy - 160, radius: 42, pulseCd: 0 }
+      );
+    } else {
+      // Classic Stage 2+ Explosive resonance crystal barrels
+      for (let i = 0; i < 10; i++) {
+        const a = (i / 10) * Math.PI * 2 + 0.25;
+        const dist = i % 2 === 0 ? 470 : 790;
+        obstacles.push({
+          id: this.nextId++,
+          kind: 'crystal_barrel',
+          x: cx + Math.cos(a) * dist,
+          y: cy + Math.sin(a) * dist,
+          radius: 26,
+          minStage: 2,
+          fuseTimer: 0,
+          broken: false,
+        });
+      }
     }
 
-    // Stage 2 periodic erupting fire fissures
-    const fissures: FissureVent[] = [
-      { id: this.nextId++, x: cx - 360, y: cy, w: 74, h: 260, cycleTimer: 0, state: 'idle', tickCd: 0 },
-      { id: this.nextId++, x: cx + 360, y: cy, w: 74, h: 260, cycleTimer: 2.3, state: 'idle', tickCd: 0 },
-      { id: this.nextId++, x: cx, y: cy - 410, w: 290, h: 68, cycleTimer: 1.1, state: 'idle', tickCd: 0 },
-      { id: this.nextId++, x: cx, y: cy + 410, w: 290, h: 68, cycleTimer: 3.4, state: 'idle', tickCd: 0 },
-    ];
+    // Stage 2 periodic erupting fire fissures (only in classic auto-evolving mode)
+    const fissures: FissureVent[] =
+      selectedMap === 'classic_auto'
+        ? [
+            { id: this.nextId++, x: cx - 360, y: cy, w: 74, h: 260, cycleTimer: 0, state: 'idle', tickCd: 0 },
+            { id: this.nextId++, x: cx + 360, y: cy, w: 74, h: 260, cycleTimer: 2.3, state: 'idle', tickCd: 0 },
+            { id: this.nextId++, x: cx, y: cy - 410, w: 290, h: 68, cycleTimer: 1.1, state: 'idle', tickCd: 0 },
+            { id: this.nextId++, x: cx, y: cy + 410, w: 290, h: 68, cycleTimer: 3.4, state: 'idle', tickCd: 0 },
+          ]
+        : [];
 
-    // Stage 3 sweeping dark-red Opera Spotlights (+50% crit inside!)
-    const spotlights: Spotlight[] = [
-      { x: cx - 220, y: cy, radius: 205, vx: 60, vy: 42 },
-      { x: cx + 220, y: cy - 80, radius: 205, vx: -52, vy: 56 },
-    ];
+    // Stage 3 sweeping dark-red Opera Spotlights (+50% crit inside, classic Stage 3)
+    const spotlights: Spotlight[] =
+      selectedMap === 'classic_auto'
+        ? [
+            { x: cx - 220, y: cy, radius: 205, vx: 60, vy: 42 },
+            { x: cx + 220, y: cy - 80, radius: 205, vx: -52, vy: 56 },
+          ]
+        : [];
 
     // 8 Arena Grapple Anchors (`T` key high-speed zip anchors around mid-ring & edges!)
     const grappleAnchors: GrappleAnchor[] = [];
@@ -133,7 +223,7 @@ export class DirectorSystem {
       });
     }
 
-    return { obstacles, picnicPads, fissures, spotlights, grappleAnchors };
+    return { obstacles, picnicPads, fissures, spotlights, grappleAnchors, jumpPads, dataPortals, lowGravZones };
   }
 
   public createEchoEnemy(
@@ -143,13 +233,13 @@ export class DirectorSystem {
     timeSec: number,
     difficulty: DifficultyId,
     rng: SeededRNG,
-    opts?: { isBoss?: boolean; isShiny?: boolean; isRed120?: boolean; element?: ElementType }
+    opts?: { isBoss?: boolean; isElite?: boolean; isShiny?: boolean; isRed120?: boolean; element?: ElementType }
   ): EchoEnemyEntity {
     const diff = DIFFICULTY_DEFS[difficulty];
     const isBoss = Boolean(opts?.isBoss);
     const isShiny = Boolean(opts?.isShiny);
     const isRed120 = Boolean(opts?.isRed120);
-    const isElite = echoId === 'cuddle_wuddle' || echoId === 'diurnus_knight' || isRed120;
+    const isElite = Boolean(opts?.isElite) || echoId === 'cuddle_wuddle' || echoId === 'diurnus_knight' || isRed120;
 
     const base: Record<EchoId, { r: number; hp: number; vib: number; spd: number; dmg: number; xp: number }> = {
       gulpuff: { r: 30, hp: 90, vib: 0, spd: 86, dmg: 10, xp: 18 },
@@ -161,6 +251,9 @@ export class DirectorSystem {
       sentry_construct: { r: 64, hp: 2200, vib: 480, spd: 104, dmg: 24, xp: 180 },
       dragon_of_dirge: { r: 72, hp: 3600, vib: 580, spd: 98, dmg: 28, xp: 240 },
       nightmare_hecate: { r: 68, hp: 5400, vib: 660, spd: 112, dmg: 30, xp: 320 },
+      lorelei: { r: 64, hp: 5800, vib: 560, spd: 106, dmg: 28, xp: 340 },
+      crownless: { r: 58, hp: 6600, vib: 640, spd: 136, dmg: 34, xp: 380 },
+      jue: { r: 78, hp: 8200, vib: 760, spd: 102, dmg: 38, xp: 480 },
     };
 
     const st = base[echoId];
@@ -213,6 +306,9 @@ export class DirectorSystem {
       laserActive: false,
       phase: 1,
       wobblePhase: rng.range(0, Math.PI * 2),
+      loreleiNightMode: echoId === 'lorelei' ? false : undefined,
+      loreleiCycleTimer: echoId === 'lorelei' ? 7.5 : undefined,
+      loreleiShieldHp: echoId === 'lorelei' ? Math.round(hp * 0.14) : undefined,
     };
   }
 

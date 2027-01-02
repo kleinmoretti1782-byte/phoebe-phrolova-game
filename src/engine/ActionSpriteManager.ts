@@ -1,14 +1,48 @@
-import type { EchoId, SkinId } from '../game/types';
+import type { CharacterId, EchoId, SkinId } from '../game/types';
+import { resolveHeroPoseFromSlot, type CanonicalActionSlot } from '../game/CharacterRegistry';
 
 export type PhoebeActionPose = 'idle' | 'glide' | 'heavy_cast' | 'shield' | 'dash' | 'ultimate';
 export type PhrolovaActionPose = 'idle' | 'pierce_dash' | 'music_slash' | 'ultimate' | 'parry' | 'dodge';
-export type HeroActionPose = PhoebeActionPose | PhrolovaActionPose;
-export type BossActionId = 'boss_hecate' | 'boss_dragon' | 'boss_sentry';
+export type ZaniActionPose = 'idle' | 'guard_parry' | 'greatsword_slash' | 'plunge_slam' | 'dodge_counter' | 'ultimate';
+export type ShorekeeperActionPose = 'idle' | 'butterfly_glide' | 'stellar_wave' | 'intro_plunge' | 'dodge_counter' | 'ultimate';
+export type HeroActionPose = PhoebeActionPose | PhrolovaActionPose | ZaniActionPose | ShorekeeperActionPose;
+export type BossActionId =
+  | 'boss_hecate'
+  | 'boss_dragon'
+  | 'boss_sentry'
+  | 'boss_lorelei'
+  | 'boss_crownless'
+  | 'boss_jue';
 export type BossActionPose = 'idle' | 'attack' | 'broken' | 'phase2';
 
 const PHOEBE_POSES: PhoebeActionPose[] = ['idle', 'glide', 'heavy_cast', 'shield', 'dash', 'ultimate'];
 const PHROLOVA_POSES: PhrolovaActionPose[] = ['idle', 'pierce_dash', 'music_slash', 'ultimate', 'parry', 'dodge'];
+const ZANI_DEFAULT_POSES: ZaniActionPose[] = ['idle', 'guard_parry', 'greatsword_slash', 'plunge_slam', 'dodge_counter', 'ultimate'];
+const ZANI_LIMITED_POSES: ZaniActionPose[] = ['idle', 'guard_parry', 'greatsword_slash'];
+const SHOREKEEPER_DEFAULT_POSES: ShorekeeperActionPose[] = ['idle', 'butterfly_glide', 'stellar_wave', 'intro_plunge', 'dodge_counter', 'ultimate'];
+const SHOREKEEPER_LIMITED_POSES: ShorekeeperActionPose[] = ['idle', 'butterfly_glide', 'stellar_wave'];
 const BOSS_POSES: BossActionPose[] = ['idle', 'attack', 'broken', 'phase2'];
+
+/** Returns ONLY the action PNGs physically authored for this skin (zero 404s, zero default fallback!). */
+export function getAuthoredPosesForSkin(skinId: SkinId): HeroActionPose[] {
+  if (skinId.startsWith('phoebe_')) return PHOEBE_POSES;
+  if (skinId.startsWith('phrolova_')) return PHROLOVA_POSES;
+  if (skinId === 'zani_default') return ZANI_DEFAULT_POSES;
+  if (skinId.startsWith('zani_')) return ZANI_LIMITED_POSES;
+  if (skinId === 'shorekeeper_default') return SHOREKEEPER_DEFAULT_POSES;
+  return SHOREKEEPER_LIMITED_POSES;
+}
+
+/** Returns a zero-flashback victory pose image path for UI/Posters (NEVER default skin!). */
+export function getVictoryPoseUrl(skinId: SkinId): string {
+  if (skinId === 'zani_formal' || skinId === 'zani_casual' || skinId === 'zani_legendary') {
+    return `./assets/actions/${skinId}/greatsword_slash.png`;
+  }
+  if (skinId === 'shorekeeper_formal' || skinId === 'shorekeeper_casual' || skinId === 'shorekeeper_legendary') {
+    return `./assets/actions/${skinId}/stellar_wave.png`;
+  }
+  return `./assets/actions/${skinId}/ultimate.png`;
+}
 
 function loadAndDecode(url: string): Promise<HTMLImageElement | null> {
   return new Promise((resolve) => {
@@ -33,6 +67,9 @@ export function mapBossEchoToActionId(echoId: EchoId): BossActionId | null {
   if (echoId === 'nightmare_hecate') return 'boss_hecate';
   if (echoId === 'dragon_of_dirge') return 'boss_dragon';
   if (echoId === 'sentry_construct') return 'boss_sentry';
+  if (echoId === 'lorelei') return 'boss_lorelei';
+  if (echoId === 'crownless') return 'boss_crownless';
+  if (echoId === 'jue') return 'boss_jue';
   return null;
 }
 
@@ -61,7 +98,7 @@ export class ActionSpriteManager {
       if (existing) return existing;
       return Promise.resolve();
     }
-    const poses: HeroActionPose[] = skinId.startsWith('phoebe_') ? PHOEBE_POSES : PHROLOVA_POSES;
+    const poses: HeroActionPose[] = getAuthoredPosesForSkin(skinId);
     const bucket: Partial<Record<HeroActionPose, HTMLImageElement>> = {};
     this.skinFrames.set(skinId, bucket);
 
@@ -100,8 +137,9 @@ export class ActionSpriteManager {
   }
 
   /**
-   * Returns the exact pose image for `skinId`. If still decoding, ONLY falls back
-   * to `skinId`'s own `idle` pose (NEVER another skin!).
+   * Returns the exact pose image for `skinId`.
+   * ZERO-FLASHBACK IRON RULE: For 3-frame limited skins (Zani/Shorekeeper formal/casual/legendary),
+   * maps plunge/dodge/ultimate strictly onto that SAME skin's own authored frames — NEVER default!
    */
   public getHeroFrame(skinId: SkinId, pose: HeroActionPose): HTMLImageElement | null {
     const bucket = this.skinFrames.get(skinId);
@@ -109,7 +147,25 @@ export class ActionSpriteManager {
       void this.preloadSkin(skinId);
       return null;
     }
-    return bucket[pose] ?? bucket.idle ?? null;
+    const direct = bucket[pose];
+    if (direct) return direct;
+    if (skinId.startsWith('zani_')) {
+      if (pose === 'plunge_slam' || pose === 'ultimate') return bucket.greatsword_slash ?? bucket.idle ?? null;
+      if (pose === 'dodge_counter') return bucket.guard_parry ?? bucket.greatsword_slash ?? bucket.idle ?? null;
+    } else if (skinId.startsWith('shorekeeper_')) {
+      if (pose === 'intro_plunge' || pose === 'dodge_counter') return bucket.butterfly_glide ?? bucket.stellar_wave ?? bucket.idle ?? null;
+      if (pose === 'ultimate') return bucket.stellar_wave ?? bucket.idle ?? null;
+    }
+    return bucket.idle ?? null;
+  }
+
+  /**
+   * Resolves a canonical 12-slot ARPG action state to the skin's frame via CharacterRegistry.
+   * Preserves the Zero-Flashback Iron Rule (only falls back to the same skin's idle).
+   */
+  public getHeroFrameBySlot(charId: CharacterId, skinId: SkinId, slot: CanonicalActionSlot): HTMLImageElement | null {
+    const pose = resolveHeroPoseFromSlot(charId, slot);
+    return this.getHeroFrame(skinId, pose);
   }
 
   /**
